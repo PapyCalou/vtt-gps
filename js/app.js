@@ -457,7 +457,7 @@ async function makeLoop(type, start, km, bearing, clockwise, engine) {
     const way = [1, 2, 3].map(k => dest(center, bearing + 180 + (clockwise ? 90 : -90) * k, radius));
     coords = engine === 'valhalla' ? await routeThrough(type, [start, ...way, start]) : await brRoute(type, [start, ...way, start]);
     let len = 0; for (let i = 1; i < coords.length; i++) len += hav(coords[i - 1], coords[i]);
-    if (Math.abs(len / 1000 - km) / km < 0.12) break;
+    if (Math.abs(len / 1000 - km) / km < 0.2) break;
     radius *= Math.max(0.4, Math.min(2.5, km * 1000 / len));
   }
   if (engine !== 'valhalla') return { type, ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
@@ -506,9 +506,9 @@ async function genLoops() {
     S.loopNote = `Aucune de vos sorties ${TYPES[type].label} ne passe près de ce point : boucles calculées sur de nouveaux sentiers.`;
   } else S.loopNote = '';
   const base = Math.random() * 360, ok = []; let lastErr = null, engine = 'brouter';
-  for (let n = 0; n < 4; n++) {
-    S.loopMsg = `Calcul de boucles d'environ ${fr(km)} km sur sentiers… (${n + 1} sur 4)`; S.loops = null; render();
-    try { ok.push(await makeLoop(type, start, km, base + n * 90, n % 2 === 0, engine)); }
+  for (let n = 0; n < 3; n++) {
+    S.loopMsg = `Calcul de boucles d'environ ${fr(km)} km sur sentiers… (${n + 1} sur 3, comptez une minute en tout)`; S.loops = null; render();
+    try { ok.push(await makeLoop(type, start, km, base + n * 120, n % 2 === 0, engine)); }
     catch (e) {
       lastErr = e;
       // Serveur de sentiers injoignable : on bascule sur le calculateur de secours pour le reste de la recherche.
@@ -620,7 +620,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.1 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.2 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
