@@ -389,7 +389,7 @@ async function genLoops() {
   if (!(km >= 2 && km <= 100)) return fail('La distance doit être comprise entre 2 et 100 km.');
   S.loopMsg = `Calcul de boucles d'environ ${fr(km)} km…`; S.loops = null; render();
   const ask = async n => {
-    const r = await fetch(`https://api.openrouteservice.org/v2/directions/${ORS_PROFILE[type]}/geojson`, {
+    const r = await fetch(`https://api.heigit.org/openrouteservice/v2/directions/${ORS_PROFILE[type]}/geojson`, {
       method: 'POST', headers: { Authorization: key, 'Content-Type': 'application/json' },
       body: JSON.stringify({ coordinates: [[start[1], start[0]]], elevation: true, instructions: false,
         options: { round_trip: { length: Math.round(km * 1000), points: 3 + n % 3, seed: Math.floor(Math.random() * 100000) } } }),
@@ -498,14 +498,14 @@ function viewSettings() {
     <p class="small" style="margin-top:8px">${esc(S.syncMsg || (S.settings.lastSync ? 'Dernière synchronisation : ' + new Date(S.settings.lastSync).toLocaleString('fr-FR') : 'Pas encore synchronisé.'))}</p>
   </div>
   <h2>Création de boucles</h2>
-  <div class="box"><p class="muted small">Le calcul des nouvelles boucles utilise le service gratuit openrouteservice. Créez un compte sur <a href="https://openrouteservice.org/dev/#/signup" target="_blank" rel="noopener">openrouteservice.org</a>, puis collez ici votre clé.</p>
+  <div class="box"><p class="muted small">Le calcul des nouvelles boucles utilise le service gratuit openrouteservice. Créez un compte sur <a href="https://account.heigit.org/" target="_blank" rel="noopener">account.heigit.org</a>, puis collez ici votre clé.</p>
     <div class="field"><label for="s-ors">Clé openrouteservice (elle reste sur cet appareil)</label><input type="password" id="s-ors" data-s="orsKey" value="${esc(S.settings.orsKey || '')}" autocomplete="off"></div></div>
   <h2>Sauvegarde</h2>
   <div class="box"><p class="muted small">Un seul fichier contient toutes vos sorties et vos vélos. Rangez-le dans OneDrive, par exemple.</p>
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 2 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 2.1 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
