@@ -148,3 +148,19 @@ export function composeLoops(net, start, meters, tries = 24) {
   }
   return kept;
 }
+
+/** Avance d'environ `meters` mètres le long du réseau depuis `start`, de préférence dans le sens roulé ; renvoie le nœud atteint. */
+export function along(net, start, meters) {
+  let n = start, d = 0; const seen = new Set([start]);
+  while (d < meters) {
+    let best = -1, bc = Infinity;
+    for (let e = net.off[n]; e < net.off[n + 1]; e++) {
+      if (seen.has(net.to[e]) || !(net.len[e] > 0)) continue;
+      const c = net.cost[e] / net.len[e] + Math.random() * 0.01;
+      if (c < bc) { bc = c; best = e; }
+    }
+    if (best < 0) break;
+    d += net.len[best]; n = net.to[best]; seen.add(n);
+  }
+  return n;
+}
