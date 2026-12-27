@@ -19,7 +19,7 @@ const S = {
   tab: 'sorties', sel: null, editBike: null, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
   idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30 }, ideaRes: null,
-  loops: null, loopSel: 0, loopMsg: '', pick: null,
+  loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null,
 };
 
 /* ---------- Valeurs dérivées ---------- */
@@ -116,9 +116,12 @@ function initMap() {
   });
 }
 
+// Quand un parcours est proposé (boucle créée ou sortie trouvée dans Idées), lui seul est tracé : les autres sorties le rendraient illisible.
 function drawTracks(fit) {
   trackLayer.clearLayers(); hoverMarker = null;
-  const list = S.sel ? S.tracks.filter(t => t.id === S.sel).concat(visible().filter(t => t.id !== S.sel)) : visible();
+  const showLoops = !S.sel && !!S.loops?.length && (S.tab === 'idees' || (S.tab === 'carte' && S.loopMap));
+  const selected = S.tracks.filter(t => t.id === S.sel);
+  const list = showLoops ? [] : !S.sel ? visible() : S.tab === 'idees' ? selected : selected.concat(visible().filter(t => t.id !== S.sel));
   let selLine;
   for (const t of list) {
     const isSel = t.id === S.sel, color = TYPES[t.type].color;
@@ -128,14 +131,14 @@ function drawTracks(fit) {
     trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: isSel ? 7 : 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
     if (isSel) selLine = line;
   }
-  if (!S.sel && S.tab === 'idees' && S.loops) {
+  if (showLoops) {
     S.loops.forEach((lp, i) => {
       const on = i === S.loopSel;
-      const line = L.polyline(lp.pts.map(p => [p[0], p[1]]), { color: LOOP_COLORS[i], weight: on ? 6 : 4, opacity: on ? 1 : 0.6, dashArray: on ? null : '8 8' });
+      const line = L.polyline(lp.pts.map(p => [p[0], p[1]]), { color: LOOP_COLORS[i], weight: on ? 6 : 4, opacity: on ? 1 : 0.6, dashArray: on ? null : '8 8', bubblingMouseEvents: false });
       line.on('click', () => { S.loopSel = i; render(); }); trackLayer.addLayer(line); if (on) line.bringToFront();
       trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: on ? 8 : 6, color: '#fff', weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false }));
     });
-    if (fit && S.loops.length) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
+    if (fit) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   }
   if (selLine) { selLine.bringToFront(); if (fit) map.fitBounds(selLine.getBounds(), { padding: [30, 30] }); }
   else if (fit && list.length) map.fitBounds(L.latLngBounds(list.flatMap(t => t.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] });
@@ -741,7 +744,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.6 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.7 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -776,7 +779,7 @@ const ACTIONS = {
   },
   idea: findIdeas,
   loops: genLoops,
-  showloop: el => { S.loopSel = +el.dataset.n; if (innerWidth < 900) S.tab = 'carte'; render(true); },
+  showloop: el => { S.loopSel = +el.dataset.n; if (innerWidth < 900) { S.tab = 'carte'; S.loopMap = true; } render(true); },
   saveloop: el => saveLoop(+el.dataset.n),
   newbike: () => { S.editBike = 'new'; render(); },
   editbike: el => { S.editBike = el.dataset.id; render(); },
@@ -819,7 +822,11 @@ const ACTIONS = {
 
 document.addEventListener('click', e => {
   const tab = e.target.closest('#tabs button');
-  if (tab) { S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; return render(true); }
+  if (tab) {
+    // Carte ouverte depuis Idées : on y retrouve les boucles proposées. Depuis une autre rubrique : toutes les sorties.
+    if (S.tab !== 'carte') S.loopMap = S.tab === 'idees';
+    S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; return render(true);
+  }
   const el = e.target.closest('[data-act]');
   if (el && ACTIONS[el.dataset.act]) ACTIONS[el.dataset.act](el);
 });
