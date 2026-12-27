@@ -381,6 +381,20 @@ function findIdeas() {
   render();
 }
 
+// Barre de progression des calculs de boucles : elle saute à chaque étape et avance doucement entre deux étapes.
+let progTimer;
+function progress(frac, msg, next) {
+  S.loopBusy = true; S.loopMsg = msg; S.loopProg = frac; S.loopNext = next ?? frac; S.loops = null;
+  const bar = $('#lp-bar');
+  if (!bar) render(); else { bar.style.width = (frac * 100).toFixed(1) + '%'; $('#lp-msg').textContent = msg; $('#lp-wrap').setAttribute('aria-valuenow', Math.round(frac * 100)); }
+  clearInterval(progTimer);
+  progTimer = setInterval(() => {
+    S.loopProg += (S.loopNext - S.loopProg) * 0.04;
+    const b = $('#lp-bar'); if (b) b.style.width = (S.loopProg * 100).toFixed(1) + '%';
+  }, 400);
+}
+function progressEnd() { clearInterval(progTimer); S.loopBusy = false; }
+
 // Vitesse moyenne personnelle (km/h) pour une pratique, d'après les sorties enregistrées.
 function speed(type) {
   const ts = S.tracks.filter(t => t.type === type && t.stats.mov);
@@ -497,7 +511,7 @@ function genKnownLoops(type, start, km, dp, fail) {
   if (!found.length) return fail('Vos tracés ne permettent pas de boucle de cette longueur depuis ce point. Essayez une distance plus courte ou un autre départ.');
   const loops = found.map(f => ({ type, known: true, overlap: f.overlap, ...analyse(f.coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2], t: null }))) }));
   const score = l => Math.abs(l.stats.km - km) / km + l.overlap * 1.5 + (dp ? Math.abs((l.stats.dplus || 0) - dp) / dp : 0);
-  S.loops = loops.sort((a, b) => score(a) - score(b)).slice(0, 3); S.loopSel = 0; S.loopMsg = ''; render(true);
+  S.loops = loops.sort((a, b) => score(a) - score(b)).slice(0, 3); S.loopSel = 0; S.loopMsg = ''; progressEnd(); render(true);
   return true;
 }
 
@@ -530,7 +544,7 @@ async function genAround(type, km, fail) {
   }
   const nKnown = cands.length;
   if (i.net !== 'known') {
-    S.loopMsg = `Recherche de parkings au bord des sentiers à moins de ${fr(R)} km…`; S.loops = null; render();
+    progress(0.02, `Recherche de parkings au bord des sentiers à moins de ${fr(R)} km…`, 0.2);
     for (const c of await trailheads(S.pos, R * 1000)) if (!cands.some(k => hav(k.p, c.p) < 400)) cands.push(c);
   }
   if (!cands.length) return fail(i.net === 'known' ? `Aucune de vos sorties ${TYPES[type].label} ne part à moins de ${fr(R)} km d'ici. Agrandissez le rayon ou choisissez « Mélange ».`
@@ -545,7 +559,7 @@ async function genAround(type, km, fail) {
   const loops = [], mixNet = i.net === 'mix' ? net : null; let engine = 'brouter', lastErr = null;
   for (let n = 0; n < picked.length; n++) {
     const d = picked[n];
-    S.loopMsg = `Boucle ${n + 1} sur ${picked.length} (${d.label})…`; S.loops = null; render();
+    progress(0.2 + 0.8 * n / picked.length, `Boucle ${n + 1} sur ${picked.length} (${d.label})…`, 0.2 + 0.8 * (n + 1) / picked.length);
     await new Promise(r => setTimeout(r, 30));
     try {
       let l = null;
@@ -558,13 +572,14 @@ async function genAround(type, km, fail) {
   }
   if (!loops.length) return fail(lastErr && !lastErr.status ? 'Le service de calcul est injoignable. Vérifiez votre connexion.'
     : 'Aucune boucle de cette longueur n\'a pu être tracée depuis ces départs. Essayez une autre distance.');
-  S.loopEngine = engine; S.loopNote = ''; S.loops = loops; S.loopSel = 0; S.loopMsg = ''; render(true);
+  S.loopEngine = engine; S.loopNote = ''; S.loops = loops; S.loopSel = 0; S.loopMsg = ''; progressEnd(); render(true);
 }
 
 // Trace plusieurs boucles dans des directions différentes et garde les trois plus proches de la demande.
 async function genLoops() {
   const i = S.idea, type = i.type || 'vtt';
-  const fail = msg => { S.loopMsg = msg; S.loops = null; render(); };
+  if (S.loopBusy) return;
+  const fail = msg => { progressEnd(); S.loopMsg = msg; S.loops = null; render(); };
   if (i.start === 'around') {
     const kmA = i.mode === 'dur' ? +i.dur * speed(type) : +i.km;
     if (!(kmA >= 2 && kmA <= 150)) return fail('La distance doit être comprise entre 2 et 150 km.');
@@ -579,14 +594,14 @@ async function genLoops() {
   if (!(km >= 2 && km <= 150)) return fail('La distance doit être comprise entre 2 et 150 km.');
   const mixNet = i.net === 'mix' ? knownNetwork(type) : null;
   if (i.net === 'known') {
-    S.loopMsg = 'Composition de boucles sur vos sentiers…'; S.loops = null; render();
+    progress(0.3, 'Composition de boucles sur vos sentiers…', 0.9);
     await new Promise(r => setTimeout(r, 30));          // laisser le message s'afficher avant le calcul
     if (genKnownLoops(type, start, km, +i.dp || 0, fail) !== false) return;
     S.loopNote = `Aucune de vos sorties ${TYPES[type].label} ne passe près de ce point : boucles calculées sur de nouveaux sentiers.`;
   } else S.loopNote = '';
   const base = Math.random() * 360, ok = []; let lastErr = null, engine = 'brouter';
   for (let n = 0; n < 3; n++) {
-    S.loopMsg = `Calcul de boucles d'environ ${fr(km)} km sur sentiers… (${n + 1} sur 3, comptez une minute en tout)`; S.loops = null; render();
+    progress(n / 3, `Boucle ${n + 1} sur 3 : recherche de sentiers pour environ ${fr(km)} km…`, (n + 1) / 3);
     try { ok.push(await makeLoop(type, start, km, base + n * 120, n % 2 === 0, engine, mixNet)); }
     catch (e) {
       lastErr = e;
@@ -605,7 +620,7 @@ async function genLoops() {
   const kept = [];
   for (const l of ok.sort((a, b) => score(a) - score(b)))
     if (!kept.some(k => Math.abs(k.stats.km - l.stats.km) < 0.3 && Math.abs((k.stats.dplus || 0) - (l.stats.dplus || 0)) < 15)) kept.push(l);
-  S.loops = kept.slice(0, 3); S.loopSel = 0; S.loopMsg = ''; render(true);
+  S.loops = kept.slice(0, 3); S.loopSel = 0; S.loopMsg = ''; progressEnd(); render(true);
 }
 
 async function saveLoop(n) {
@@ -621,15 +636,16 @@ function loopsHtml() {
   return `<h2>Créer une nouvelle boucle</h2>
   <div class="box">
     <p class="muted small">Avec les mêmes critères, l'application propose jusqu'à trois boucles inédites (${TYPES[type].label}${i.type ? '' : ', par défaut'}).</p>
-    <div class="field"><label for="i-net">Itinéraire</label>${sel('data-i="net"', i.net, [['mix', 'Mélange : nouveaux sentiers et sentiers connus'], ['known', 'Mes sentiers connus uniquement'], ['new', 'Nouveaux sentiers uniquement']], 'i-net')}</div>
+    <div class="field"><label for="i-net">Itinéraire</label>${sel('data-i="net"', i.net, [['mix', 'Mélange (nouveaux et connus)'], ['known', 'Mes sentiers connus uniquement'], ['new', 'Nouveaux sentiers uniquement']], 'i-net')}</div>
     <p class="muted small">${i.net === 'mix' ? 'La boucle part sur de nouveaux sentiers et passe, quand elle en croise, par des tronçons de vos sorties ' + TYPES[type].label + '. Loin de vos traces, tout est nouveau.' : i.net === 'new' ? 'Calcul automatique avec un profil ' + TYPES[type].label + ' qui privilégie les sentiers et les pistes et évite le goudron autant que possible.' : 'Les boucles enchaînent des tronçons de vos sorties ' + TYPES[type].label + ' qui se croisent, de préférence dans le sens où vous les avez roulés.'}</p>
     <div class="field"><label for="i-start">Point de départ</label>${sel('data-i="start"', i.start, starts, 'i-start')}</div>
     ${i.start === 'around' ? `<div class="grid2"><div class="field"><label for="i-around">Départ à moins de</label>${sel('data-i="around"', i.around, [['10', '10 km'], ['15', '15 km'], ['25', '25 km'], ['40', '40 km'], ['x', 'Autre distance…']], 'i-around')}</div>
       ${i.around === 'x' ? `<div class="field"><label for="i-aroundkm">Rayon (km)</label><input type="number" id="i-aroundkm" data-i="aroundKm" min="1" max="200" value="${esc(i.aroundKm)}"></div>` : ''}</div>
       <p class="muted small">L'application choisit jusqu'à trois points de départ dans ce rayon (départs de vos sorties, parkings au bord des sentiers) et trace une boucle depuis chacun. Vous vous y rendez ensuite avec le bouton « M'y rendre ».</p>` : ''}
     <p class="muted small"${i.start === 'around' ? ' hidden' : ''}>${i.start === 'pick' ? (S.pick ? 'Départ placé (point violet). Cliquez ailleurs sur la carte pour le déplacer.' : (innerWidth < 900 ? 'Ouvrez l\'onglet « Carte » et touchez l\'endroit du départ.' : 'Cliquez sur la carte à l\'endroit du départ.')) : 'Astuce : un clic sur la carte place le départ où vous voulez.'}</p>
-    <button class="btn primary block" data-act="loops">Proposer des boucles</button>
-    ${S.loopMsg ? `<p class="small" style="margin-top:8px">${esc(S.loopMsg)}</p>` : ''}
+    <button class="btn primary block" data-act="loops"${S.loopBusy ? ' disabled' : ''}>${S.loopBusy ? 'Calcul en cours…' : 'Proposer des boucles'}</button>
+    ${S.loopBusy ? `<div class="prog" id="lp-wrap" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round((S.loopProg || 0) * 100)}" aria-label="Avancement du calcul"><div id="lp-bar" style="width:${((S.loopProg || 0) * 100).toFixed(1)}%"></div></div><p class="small" id="lp-msg">${esc(S.loopMsg)}</p>`
+      : S.loopMsg ? `<p class="small" style="margin-top:8px">${esc(S.loopMsg)}</p>` : ''}
   </div>
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
@@ -702,7 +718,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.4 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.5 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {

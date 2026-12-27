@@ -114,3 +114,10 @@ label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); 
 body.dragging #drop { display: grid; }
 .leaflet-container { font: inherit; }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+
+.btn:disabled { opacity: .6; cursor: default; }
+.prog { height: 10px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 12px 0 6px; }
+.prog > div { height: 100%; border-radius: 999px; background-color: var(--accent); transition: width .4s linear;
+  background-image: linear-gradient(90deg, #ffffff00 0%, #ffffff55 50%, #ffffff00 100%); background-size: 120px 100%; background-repeat: no-repeat; animation: prog-shine 1.4s linear infinite; }
+@keyframes prog-shine { from { background-position: -120px 0; } to { background-position: 430px 0; } }
+@media (prefers-reduced-motion: reduce) { .prog > div { animation: none; transition: none; } }
