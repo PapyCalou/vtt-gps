@@ -73,7 +73,7 @@ p { margin: 0 0 8px; }
 .chip::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--tc, var(--muted)); }
 .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 
-.filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(125px, 1fr)); gap: 6px; margin-bottom: 12px; }
+.filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-bottom: 12px; }
 select, input[type=text], input[type=number], input[type=date], input[type=password], textarea { width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 38px; }
 textarea { min-height: 72px; resize: vertical; }
 label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 3px; }

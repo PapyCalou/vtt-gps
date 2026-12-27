@@ -3,6 +3,7 @@ import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
 import { syncNow } from './sync.js';
 import { buildNetwork, nearest, composeLoops, along } from './network.js';
+import { loadRegions, placeOf } from './regions.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -10,12 +11,13 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const fr = (n, d = 0) => n == null ? '—' : n.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
 const frDate = d => d ? new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const L = window.L;
+const NO_FILTER = { type: '', year: '', month: '', country: '', region: '', sector: '', km: '', dp: '', dur: '', diff: '' };
 
 const S = {
   tracks: [], bikes: [],
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
   tab: 'sorties', sel: null, editBike: null, pos: null, syncMsg: '',
-  f: { type: '', sector: '', km: '', dp: '', dur: '', diff: '', sort: 'date' },
+  f: { ...NO_FILTER, sort: 'date' },
   idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30 }, ideaRes: null,
   loops: null, loopSel: 0, loopMsg: '', pick: null,
 };
@@ -29,6 +31,7 @@ function factor(type) {
 const durOf = t => t.stats.mov ?? estimate(t.type, t.stats.km, t.stats.dplus, factor(t.type));
 const levelOf = t => t.diff != null ? t.diff : difficulty(t.type, t.stats.km, t.stats.dplus);
 const fromMe = t => S.pos ? hav(S.pos, t.pts[0]) / 1000 : null;
+const placeOfTrack = t => placeOf(t.pts[0]);
 const bikeOf = t => S.bikes.find(b => b.id === t.bikeId);
 
 const RANGES = {
@@ -38,10 +41,24 @@ const RANGES = {
 };
 const inRange = (v, key, sel) => { if (!sel) return true; const [a, b] = RANGES[key][sel]; return v >= a && v < b; };
 
+// Filtres de lieu, du plus large au plus précis : la liste de chacun ne propose que ce qui existe dans les choix plus larges.
+const inPlace = (t, f, upTo) => (!f.country || placeOfTrack(t).pays === f.country) && (upTo === 'region' || !f.region || placeOfTrack(t).region === f.region);
+const frSort = set => [...set].filter(Boolean).sort((a, b) => a.localeCompare(b, 'fr'));
+const countries = () => frSort(new Set(S.tracks.map(t => placeOfTrack(t).pays)));
+const regionsIn = f => frSort(new Set(S.tracks.filter(t => inPlace(t, f, 'region')).map(t => placeOfTrack(t).region)));
+const sectorsIn = f => frSort(new Set(S.tracks.filter(t => inPlace(t, f)).map(t => t.sector)));
+
+function setFilter(key, v) {
+  const f = S.f; f[key] = v;
+  if (f.region && !regionsIn(f).includes(f.region)) f.region = '';
+  if (f.sector && !sectorsIn(f).includes(f.sector)) f.sector = '';
+}
+
 function visible() {
   const f = S.f;
   const list = S.tracks.filter(t =>
-    (!f.type || t.type === f.type) && (!f.sector || t.sector === f.sector) &&
+    (!f.type || t.type === f.type) && (!f.sector || t.sector === f.sector) && inPlace(t, f) &&
+    (!f.year || (t.date || '').slice(0, 4) === f.year) && (!f.month || (t.date || '').slice(5, 7) === f.month) &&
     inRange(t.stats.km, 'km', f.km) && inRange(t.stats.dplus || 0, 'dp', f.dp) &&
     inRange(durOf(t) / 3600, 'dur', f.dur) && (f.diff === '' || levelOf(t) === +f.diff));
   const by = {
@@ -247,6 +264,7 @@ async function doSync(silent) {
 
 const opt = (v, label, cur) => `<option value="${esc(v)}"${String(v) === String(cur) ? ' selected' : ''}>${esc(label)}</option>`;
 const sel = (attr, cur, options, id) => `<select ${attr} id="${id}">${options.map(o => opt(o[0], o[1], cur)).join('')}</select>`;
+const MONTHS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'].map((m, i) => [String(i + 1).padStart(2, '0'), m]);
 const typeOpts = () => Object.entries(TYPES).map(([k, T]) => [k, T.label]);
 
 function cardHtml(t, extra = '') {
@@ -261,12 +279,17 @@ function cardHtml(t, extra = '') {
 
 function viewList() {
   const f = S.f, list = visible();
-  const sectors = [...new Set(S.tracks.map(t => t.sector))].sort((a, b) => a.localeCompare(b, 'fr'));
+  const years = [...new Set(S.tracks.map(t => (t.date || '').slice(0, 4)))].filter(Boolean).sort().reverse();
+  const same = a => a.map(v => [v, v]);
   const chip = (v, label, color) => `<button class="chip" data-act="ftype" data-v="${v}" aria-pressed="${f.type === v}" style="--tc:${color}">${label}</button>`;
   return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${S.tracks.length}</span><button class="btn primary" data-act="import">Importer des GPX</button></div>
   <div class="chips">${chip('', 'Toutes', 'var(--muted)')}${Object.entries(TYPES).map(([k, T]) => chip(k, T.label, T.color)).join('')}</div>
   <div class="filters">
-    ${sel('data-f="sector" aria-label="Secteur"', f.sector, [['', 'Tous les secteurs'], ...sectors.map(s => [s, s])], 'f-sector')}
+    ${sel('data-f="year" aria-label="Année"', f.year, [['', 'Toutes les années'], ...same(years)], 'f-year')}
+    ${sel('data-f="month" aria-label="Mois"', f.month, [['', 'Tous les mois'], ...MONTHS], 'f-month')}
+    ${sel('data-f="country" aria-label="Pays"', f.country, [['', 'Tous les pays'], ...same(countries())], 'f-country')}
+    ${sel('data-f="region" aria-label="Région"', f.region, [['', 'Toutes les régions'], ...same(regionsIn(f))], 'f-region')}
+    ${sel('data-f="sector" aria-label="Secteur"', f.sector, [['', 'Tous les secteurs'], ...same(sectorsIn(f))], 'f-sector')}
     ${sel('data-f="km" aria-label="Distance"', f.km, [['', 'Toutes distances'], ['0-20', 'Moins de 20 km'], ['20-35', '20 à 35 km'], ['35-50', '35 à 50 km'], ['50+', 'Plus de 50 km']], 'f-km')}
     ${sel('data-f="dp" aria-label="Dénivelé"', f.dp, [['', 'Tous dénivelés'], ['0-400', 'Moins de 400 m'], ['400-800', '400 à 800 m'], ['800-1200', '800 à 1 200 m'], ['1200+', 'Plus de 1 200 m']], 'f-dp')}
     ${sel('data-f="dur" aria-label="Durée"', f.dur, [['', 'Toutes durées'], ['0-1.5', 'Moins de 1 h 30'], ['1.5-2.5', '1 h 30 à 2 h 30'], ['2.5-4', '2 h 30 à 4 h'], ['4+', 'Plus de 4 h']], 'f-dur')}
@@ -718,7 +741,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.5 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.6 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -741,7 +764,7 @@ const ACTIONS = {
   open: el => openTrack(el.dataset.id),
   close: () => { S.sel = null; if (S.tab === 'carte') S.tab = 'sorties'; render(true); },
   ftype: el => { S.f.type = el.dataset.v; render(true); },
-  resetf: () => { S.f = { type: '', sector: '', km: '', dp: '', dur: '', diff: '', sort: S.f.sort }; render(true); },
+  resetf: () => { S.f = { ...NO_FILTER, sort: S.f.sort }; render(true); },
   locate,
   share: () => shareTrack(S.tracks.find(t => t.id === S.sel)),
   dl: () => { const f = gpxFile(S.tracks.find(t => t.id === S.sel)); download(f, f.name); },
@@ -805,7 +828,7 @@ document.addEventListener('change', async e => {
   const el = e.target, d = el.dataset;
   if (el.id === 'file') { const files = [...el.files]; el.value = ''; return importFiles(files); }
   if (el.id === 'restore') { const f = el.files[0]; el.value = ''; return f && restore(f); }
-  if (d.f) { S.f[d.f] = el.value; return render(true); }
+  if (d.f) { setFilter(d.f, el.value); return render(true); }
   if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around') render(); return; }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }
@@ -839,6 +862,7 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
     const s = await db.getKV('settings'); if (s) S.settings = { ...S.settings, ...s, gh: { ...S.settings.gh, ...(s.gh || {}) } };
   } catch (e) { toast('Le stockage local est indisponible (navigation privée ?). Vos sorties ne seront pas conservées.'); }
   initMap(); render(true);
+  loadRegions().then(() => { if (S.tab === 'sorties' && !S.sel) render(); }).catch(e => console.warn('Contours des régions indisponibles', e));
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (S.settings.gh.token && navigator.onLine) doSync(true);
 })();
