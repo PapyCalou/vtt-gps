@@ -386,38 +386,80 @@ function speed(type) {
   return h > 0 ? km / h : TYPES[type].flat * 0.75;
 }
 
-const ORS_PROFILE = { vtt: 'cycling-mountain', gravel: 'cycling-regular', route: 'cycling-road', rando: 'foot-hiking' };
+// Calcul d'itinéraires : serveur Valhalla public d'OpenStreetMap (FOSSGIS), sans compte ni clé.
+const VALHALLA = 'https://valhalla1.openstreetmap.de';
+const COSTING = {
+  vtt:    ['bicycle', { bicycle: { bicycle_type: 'Mountain', use_roads: 0.1, avoid_bad_surfaces: 0, use_hills: 0.8 } }],
+  gravel: ['bicycle', { bicycle: { bicycle_type: 'Cross', use_roads: 0.25, avoid_bad_surfaces: 0.2, use_hills: 0.6 } }],
+  route:  ['bicycle', { bicycle: { bicycle_type: 'Road', use_roads: 0.6, avoid_bad_surfaces: 0.9 } }],
+  rando:  ['pedestrian', { pedestrian: { use_hills: 0.8 } }],
+};
 
-// Demande plusieurs boucles au service openrouteservice et garde les trois plus proches de la demande.
+/** Décode une polyligne Valhalla (précision 6) en [[lat, lon]]. */
+function decode6(str) {
+  const out = []; let i = 0, lat = 0, lon = 0;
+  const next = () => { let r = 0, sh = 0, b; do { b = str.charCodeAt(i++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32); return r & 1 ? ~(r >> 1) : r >> 1; };
+  while (i < str.length) { lat += next(); lon += next(); out.push([lat / 1e6, lon / 1e6]); }
+  return out;
+}
+
+/** Point situé à dist mètres de p dans la direction bearing (degrés). */
+function dest(p, bearing, dist) {
+  const R = 6371000, d = dist / R, b = bearing * Math.PI / 180, la = p[0] * Math.PI / 180, lo = p[1] * Math.PI / 180;
+  const la2 = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(b));
+  const lo2 = lo + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(la2));
+  return [la2 * 180 / Math.PI, lo2 * 180 / Math.PI];
+}
+
+async function valhalla(path, body) {
+  const r = await fetch(VALHALLA + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) { const e = new Error('valhalla'); e.status = r.status; try { e.detail = (await r.json()).error; } catch (_) {} throw e; }
+  return r.json();
+}
+
+async function routeThrough(type, pts) {
+  const [costing, costing_options] = COSTING[type];
+  const j = await valhalla('/route', { costing, costing_options, units: 'kilometers', directions_type: 'none',
+    locations: pts.map((p, i) => ({ lat: p[0], lon: p[1], type: i === 0 || i === pts.length - 1 ? 'break' : 'through', minimum_reachability: 50 })) });
+  return j.trip.legs.flatMap(l => decode6(l.shape));
+}
+
+// Une boucle = le départ et trois points répartis sur un cercle ; le rayon est ajusté une fois pour approcher la distance voulue.
+async function makeLoop(type, start, km, bearing, clockwise) {
+  let radius = km * 1000 / (2 * Math.PI * 1.4), coords;
+  for (let pass = 0; pass < 2; pass++) {
+    const center = dest(start, bearing, radius);
+    const way = [1, 2, 3].map(k => dest(center, bearing + 180 + (clockwise ? 90 : -90) * k, radius));
+    coords = await routeThrough(type, [start, ...way, start]);
+    let len = 0; for (let i = 1; i < coords.length; i++) len += hav(coords[i - 1], coords[i]);
+    if (Math.abs(len / 1000 - km) / km < 0.12) break;
+    radius *= Math.max(0.4, Math.min(2.5, km * 1000 / len));
+  }
+  let h = [];
+  try { h = (await valhalla('/height', { range: false, shape: coords.map(c => ({ lat: c[0], lon: c[1] })) })).height || []; } catch (_) { /* sans altitude : la boucle reste utilisable */ }
+  return { type, ...analyse(coords.map((c, i) => ({ lat: c[0], lon: c[1], ele: h[i] ?? null, t: null }))) };
+}
+
+// Trace plusieurs boucles dans des directions différentes et garde les trois plus proches de la demande.
 async function genLoops() {
-  const i = S.idea, key = S.settings.orsKey, type = i.type || 'vtt';
+  const i = S.idea, type = i.type || 'vtt';
   const fail = msg => { S.loopMsg = msg; S.loops = null; render(); };
-  if (!key) return fail('Ajoutez d\'abord votre clé openrouteservice dans les Réglages.');
   let start;
   if (i.start === 'pos') { if (!S.pos) { locate(); return fail('Localisation en cours. Relancez la recherche dans quelques secondes.'); } start = S.pos; }
   else if (i.start === 'pick') { if (!S.pick) return fail('Cliquez d\'abord sur la carte pour placer le point de départ.'); start = S.pick; }
   else if (i.start === 'map') { const c = map.getCenter(); start = [c.lat, c.lng]; }
   else { const t = S.tracks.find(x => x.id === i.start); if (!t) return fail('Choisissez un point de départ.'); start = [t.pts[0][0], t.pts[0][1]]; }
   const km = i.mode === 'dur' ? +i.dur * speed(type) : +i.km;
-  if (!(km >= 2 && km <= 100)) return fail('La distance doit être comprise entre 2 et 100 km.');
-  S.loopMsg = `Calcul de boucles d'environ ${fr(km)} km…`; S.loops = null; render();
-  const ask = async n => {
-    const r = await fetch(`https://api.heigit.org/openrouteservice/v2/directions/${ORS_PROFILE[type]}/geojson`, {
-      method: 'POST', headers: { Authorization: key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ coordinates: [[start[1], start[0]]], elevation: true, instructions: false,
-        options: { round_trip: { length: Math.round(km * 1000), points: 3 + n % 3, seed: Math.floor(Math.random() * 100000) } } }),
-    });
-    if (!r.ok) { const e = new Error('ors'); e.status = r.status; try { const j = await r.json(); e.detail = typeof j.error === 'string' ? j.error : (j.error?.message || j.message); } catch (_) {} throw e; }
-    const coords = (await r.json()).features[0].geometry.coordinates;
-    return { type, ...analyse(coords.map(c => ({ lat: c[1], lon: c[0], ele: c[2] ?? null, t: null }))) };
-  };
-  const res = await Promise.allSettled([0, 1, 2, 3, 4].map(ask));
-  const ok = res.filter(r => r.status === 'fulfilled').map(r => r.value);
+  if (!(km >= 2 && km <= 150)) return fail('La distance doit être comprise entre 2 et 150 km.');
+  const base = Math.random() * 360, ok = []; let lastErr = null;
+  for (let n = 0; n < 4; n++) {
+    S.loopMsg = `Calcul de boucles d'environ ${fr(km)} km… (${n + 1} sur 4)`; S.loops = null; render();
+    try { ok.push(await makeLoop(type, start, km, base + n * 90, n % 2 === 0)); } catch (e) { lastErr = e; }
+  }
   if (!ok.length) {
-    const e = res[0].reason || {};
-    return fail(e.status === 401 || e.status === 403 ? `Clé openrouteservice refusée (code ${e.status}${e.detail ? ' : ' + e.detail : ''}). Vérifiez-la dans les Réglages.`
-      : e.status === 429 ? 'Quota openrouteservice atteint. Réessayez dans une minute.'
-      : e.detail ? 'Le service n\'a pas trouvé de boucle : ' + e.detail
+    const e = lastErr || {};
+    return fail(e.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.'
+      : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.'
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
   }
   const score = l => Math.abs(l.stats.km - km) / km + (i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
@@ -511,15 +553,12 @@ function viewSettings() {
     <button class="btn primary" data-act="sync">Synchroniser maintenant</button>
     <p class="small" style="margin-top:8px">${esc(S.syncMsg || (S.settings.lastSync ? 'Dernière synchronisation : ' + new Date(S.settings.lastSync).toLocaleString('fr-FR') : 'Pas encore synchronisé.'))}</p>
   </div>
-  <h2>Création de boucles</h2>
-  <div class="box"><p class="muted small">Le calcul des nouvelles boucles utilise le service gratuit openrouteservice. Créez un compte sur <a href="https://account.heigit.org/" target="_blank" rel="noopener">account.heigit.org</a>, puis collez ici votre clé.</p>
-    <div class="field"><label for="s-ors">Clé openrouteservice (elle reste sur cet appareil)</label><input type="password" id="s-ors" data-s="orsKey" value="${esc(S.settings.orsKey || '')}" autocomplete="off"></div></div>
   <h2>Sauvegarde</h2>
   <div class="box"><p class="muted small">Un seul fichier contient toutes vos sorties et vos vélos. Rangez-le dans OneDrive, par exemple.</p>
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 2.2 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 2.3 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
