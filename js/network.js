@@ -1,0 +1,150 @@
+// Réseau des sentiers connus : toutes les sorties d'une pratique sont fusionnées en un graphe,
+// puis des boucles sont composées en enchaînant des tronçons de sorties différentes.
+
+const CELL = 18;          // taille d'une maille en mètres : deux passages à moins de ~18 m sont le même chemin
+const STEP = 15;          // pas de rééchantillonnage des traces en mètres
+const AGAINST = 1.25;     // surcoût d'un tronçon pris à contresens du passage enregistré
+const REUSE = 4;          // surcoût d'un tronçon déjà utilisé dans la boucle (pour éviter les allers-retours)
+
+export function buildNetwork(tracks) {
+  if (!tracks.length) return null;
+  const lat0 = tracks[0].pts[0][0], lon0 = tracks[0].pts[0][1];
+  const kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110540;
+  const ids = new Map(), sx = [], sy = [], se = [], cnt = [], adj = [], cell = [];
+  const node = (x, y, e) => {
+    const gx = Math.round(x / CELL), gy = Math.round(y / CELL), k = gx + ',' + gy;
+    let n = ids.get(k);
+    if (n === undefined) { n = sx.length; ids.set(k, n); sx.push(0); sy.push(0); se.push(0); cnt.push(0); adj.push(new Map()); cell.push([gx, gy]); }
+    sx[n] += x; sy[n] += y; se[n] += e; cnt[n]++;
+    return n;
+  };
+  const link = (u, v, ridden) => {
+    if (u === v) return;
+    adj[u].set(v, (adj[u].get(v) || 0) | (ridden ? 1 : 2));
+    if (!adj[v].has(u)) adj[v].set(u, 0);
+  };
+  for (const t of tracks) {
+    let prev = -1, carry = 0;
+    for (let i = 0; i < t.pts.length; i++) {
+      const p = t.pts[i], x = (p[1] - lon0) * kx, y = (p[0] - lat0) * ky;
+      if (i === 0) { prev = node(x, y, p[2]); continue; }
+      const q = t.pts[i - 1], qx = (q[1] - lon0) * kx, qy = (q[0] - lat0) * ky, d = Math.hypot(x - qx, y - qy);
+      let at = STEP - carry;
+      while (at <= d) {
+        const f = at / d, n = node(qx + (x - qx) * f, qy + (y - qy) * f, q[2] + (p[2] - q[2]) * f);
+        link(prev, n, true); prev = n; at += STEP;
+      }
+      carry = (carry + d) % STEP;
+    }
+  }
+  const N = sx.length;
+  // Raccorder les mailles voisines : deux traces qui se frôlent ou se croisent deviennent un carrefour.
+  for (let u = 0; u < N; u++) {
+    const [gx, gy] = cell[u];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      if (!dx && !dy) continue;
+      const v = ids.get((gx + dx) + ',' + (gy + dy));
+      if (v !== undefined && !adj[u].has(v)) { adj[u].set(v, 2); adj[v].set(u, 2); }
+    }
+  }
+  const X = new Float64Array(N), Y = new Float64Array(N), ele = new Float32Array(N), lat = new Float64Array(N), lon = new Float64Array(N);
+  for (let n = 0; n < N; n++) { X[n] = sx[n] / cnt[n]; Y[n] = sy[n] / cnt[n]; ele[n] = se[n] / cnt[n]; lat[n] = lat0 + Y[n] / ky; lon[n] = lon0 + X[n] / kx; }
+  let E = 0; for (const m of adj) E += m.size;
+  const off = new Int32Array(N + 1), to = new Int32Array(E), from = new Int32Array(E), len = new Float32Array(E), cost = new Float32Array(E), rev = new Int32Array(E);
+  const index = new Map(); let e = 0;
+  for (let u = 0; u < N; u++) {
+    off[u] = e;
+    for (const [v, flag] of adj[u]) {
+      const d = Math.hypot(X[u] - X[v], Y[u] - Y[v]);
+      to[e] = v; from[e] = u; len[e] = d; cost[e] = d * (flag ? 1 : AGAINST); index.set(u * N + v, e); e++;
+    }
+  }
+  off[N] = e;
+  for (let i = 0; i < E; i++) rev[i] = index.get(to[i] * N + from[i]);
+  return { N, E, lat, lon, ele, off, to, from, len, cost, rev };
+}
+
+/** Nœud du réseau le plus proche de [lat, lon], avec sa distance en mètres. */
+export function nearest(net, p) {
+  const k = Math.cos(p[0] * Math.PI / 180); let best = -1, bd = Infinity;
+  for (let n = 0; n < net.N; n++) {
+    const dy = (net.lat[n] - p[0]) * 110540, dx = (net.lon[n] - p[1]) * 111320 * k, d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = n; }
+  }
+  return { node: best, dist: Math.sqrt(bd) };
+}
+
+function dijkstra(net, src, pen) {
+  const { N, off, to, cost } = net, dist = new Float64Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1);
+  const hn = [src], hd = [0]; dist[src] = 0;
+  while (hn.length) {
+    const u = hn[0], du = hd[0], ln = hn.pop(), ld = hd.pop();
+    if (hn.length) {                                  // retirer la racine du tas
+      let i = 0; const n = hn.length;
+      for (;;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && hd[c + 1] < hd[c]) c++; if (hd[c] >= ld) break; hn[i] = hn[c]; hd[i] = hd[c]; i = c; }
+      hn[i] = ln; hd[i] = ld;
+    }
+    if (du > dist[u]) continue;
+    for (let e = off[u]; e < off[u + 1]; e++) {
+      const v = to[e], nd = du + cost[e] * (pen ? pen[e] : 1);
+      if (nd < dist[v]) {
+        dist[v] = nd; prev[v] = e;
+        let i = hn.length; hn.push(v); hd.push(nd);
+        while (i > 0) { const p = (i - 1) >> 1; if (hd[p] <= nd) break; hn[i] = hn[p]; hd[i] = hd[p]; i = p; }
+        hn[i] = v; hd[i] = nd;
+      }
+    }
+  }
+  return { dist, prev };
+}
+
+function pathEdges(net, tree, target) {
+  const out = []; let n = target;
+  while (tree.prev[n] >= 0) { const e = tree.prev[n]; out.push(e); n = net.from[e]; }
+  return out.reverse();
+}
+
+/**
+ * Compose des boucles d'environ `meters` mètres au départ du nœud `start`.
+ * Renvoie [{ coords: [[lat, lon, ele]], length, overlap }] triées de la meilleure à la moins bonne.
+ */
+export function composeLoops(net, start, meters, tries = 24) {
+  const base = dijkstra(net, start, null), cands = [];
+  for (let n = 0; n < net.N; n++) if (base.dist[n] > 0.2 * meters && base.dist[n] < 0.45 * meters) cands.push(n);
+  if (!cands.length) return [];
+  const found = [];
+  for (let t = 0; t < tries; t++) {
+    const A = cands[Math.floor(Math.random() * cands.length)];
+    const p1 = pathEdges(net, base, A), pen = new Float32Array(net.E).fill(1);
+    const mark = es => { for (const e of es) pen[e] = pen[net.rev[e]] = REUSE; };
+    let l1 = 0; for (const e of p1) l1 += net.len[e];
+    mark(p1);
+    const tA = dijkstra(net, A, pen), rest = meters - l1;
+    let B = -1, bs = Infinity;
+    for (let k = 0; k < 400; k++) {
+      const n = Math.floor(Math.random() * net.N);
+      if (!(tA.dist[n] > 0.15 * meters) || !(base.dist[n] > 0.15 * meters) || !isFinite(tA.dist[n])) continue;
+      const s = Math.abs(tA.dist[n] + base.dist[n] - rest);
+      if (s < bs) { bs = s; B = n; }
+    }
+    if (B < 0) continue;
+    const p2 = pathEdges(net, tA, B); mark(p2);
+    const tB = dijkstra(net, B, pen);
+    if (!isFinite(tB.dist[start])) continue;
+    const edges = p1.concat(p2, pathEdges(net, tB, start)), seen = new Set(); let length = 0, twice = 0;
+    for (const e of edges) { const u = Math.min(e, net.rev[e]); length += net.len[e]; if (seen.has(u)) twice += net.len[e]; else seen.add(u); }
+    const overlap = twice / length;
+    found.push({ edges, seen, length, overlap, score: Math.abs(length - meters) / meters + overlap * 1.5 });
+  }
+  found.sort((a, b) => a.score - b.score);
+  const kept = [];
+  for (const f of found) {
+    const similar = kept.some(k => { let c = 0; for (const u of f.seen) if (k.seen.has(u)) c++; return c / Math.min(f.seen.size, k.seen.size) > 0.7; });
+    if (similar) continue;
+    const coords = [[net.lat[start], net.lon[start], net.ele[start]]];
+    for (const e of f.edges) { const n = net.to[e]; coords.push([net.lat[n], net.lon[n], net.ele[n]]); }
+    kept.push({ ...f, coords });
+    if (kept.length === 6) break;
+  }
+  return kept;
+}
