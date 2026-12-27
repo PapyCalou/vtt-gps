@@ -519,7 +519,7 @@ async function genLoops() {
   if (!ok.length) {
     const e = lastErr || {};
     return fail(e.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.'
-      : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.'
+      : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.' + (e.detail ? ' (Réponse du service : ' + String(e.detail).trim().slice(0, 160) + ')' : '')
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
   }
   const score = l => Math.abs(l.stats.km - km) / km + (i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
