@@ -1,5 +1,5 @@
 // Service worker : l'application s'ouvre même sans réseau (les fonds de carte, eux, demandent une connexion).
-const CACHE = 'vtt-gps-v2';
+const CACHE = 'vtt-gps-v3';
 const SHELL = ['./', 'index.html', 'app.css', 'manifest.webmanifest',
   'js/app.js', 'js/geo.js', 'js/gpx.js', 'js/db.js', 'js/sync.js',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css',
@@ -16,7 +16,8 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then(r => {
+    // « no-cache » : toujours revalider auprès du serveur, pour qu'une mise à jour apparaisse dès le premier rechargement.
+    fetch(e.request, { cache: 'no-cache' }).then(r => {
       if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
       return r;
     }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('index.html')))
