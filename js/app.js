@@ -16,7 +16,7 @@ const S = {
   tab: 'sorties', sel: null, editBike: null, pos: null, syncMsg: '',
   f: { type: '', sector: '', km: '', dp: '', dur: '', diff: '', sort: 'date' },
   idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos' }, ideaRes: null,
-  loops: null, loopSel: 0, loopMsg: '',
+  loops: null, loopSel: 0, loopMsg: '', pick: null,
 };
 
 /* ---------- Valeurs dérivées ---------- */
@@ -72,7 +72,7 @@ function toast(msg) {
 
 /* ---------- Carte ---------- */
 
-let map, trackLayer, posMarker, hoverMarker;
+let map, trackLayer, posMarker, hoverMarker, pickMarker;
 const LOOP_COLORS = ['#7b2cbf', '#0077b6', '#c2185b'];
 function initMap() {
   map = L.map('map', { zoomControl: false, renderer: L.canvas({ tolerance: 10 }) }).setView([46.6, 2.4], 6);
@@ -90,6 +90,12 @@ function initMap() {
   L.control.layers(base, null, { position: 'topright' }).addTo(map);
   map.on('baselayerchange', e => { S.settings.base = e.name; saveSettings(); });
   trackLayer = L.layerGroup().addTo(map);
+  // Dans la rubrique Idées, un clic sur la carte place le point de départ de la boucle à créer.
+  map.on('click', e => {
+    if (S.sel || !(S.tab === 'idees' || (S.tab === 'carte' && S.idea.start === 'pick'))) return;
+    S.pick = [e.latlng.lat, e.latlng.lng]; S.idea.start = 'pick'; showPick();
+    if (S.tab === 'carte') toast('Départ placé. Revenez à « Idées » pour lancer la recherche.'); else render();
+  });
 }
 
 function drawTracks(fit) {
@@ -120,6 +126,12 @@ function showPos() {
   if (!S.pos) return;
   if (!posMarker) posMarker = L.circleMarker(S.pos, { radius: 8, color: '#fff', weight: 3, fillColor: '#1c6dd0', fillOpacity: 1 }).addTo(map).bindTooltip('Vous êtes ici');
   posMarker.setLatLng(S.pos);
+}
+
+function showPick() {
+  if (!S.pick) return;
+  if (!pickMarker) pickMarker = L.circleMarker(S.pick, { radius: 10, color: '#fff', weight: 3, fillColor: '#7b2cbf', fillOpacity: 1, interactive: false }).addTo(map);
+  pickMarker.setLatLng(S.pick);
 }
 
 function locate() {
@@ -383,6 +395,7 @@ async function genLoops() {
   if (!key) return fail('Ajoutez d\'abord votre clé openrouteservice dans les Réglages.');
   let start;
   if (i.start === 'pos') { if (!S.pos) { locate(); return fail('Localisation en cours. Relancez la recherche dans quelques secondes.'); } start = S.pos; }
+  else if (i.start === 'pick') { if (!S.pick) return fail('Cliquez d\'abord sur la carte pour placer le point de départ.'); start = S.pick; }
   else if (i.start === 'map') { const c = map.getCenter(); start = [c.lat, c.lng]; }
   else { const t = S.tracks.find(x => x.id === i.start); if (!t) return fail('Choisissez un point de départ.'); start = [t.pts[0][0], t.pts[0][1]]; }
   const km = i.mode === 'dur' ? +i.dur * speed(type) : +i.km;
@@ -394,7 +407,7 @@ async function genLoops() {
       body: JSON.stringify({ coordinates: [[start[1], start[0]]], elevation: true, instructions: false,
         options: { round_trip: { length: Math.round(km * 1000), points: 3 + n % 3, seed: Math.floor(Math.random() * 100000) } } }),
     });
-    if (!r.ok) { const e = new Error('ors'); e.status = r.status; try { e.detail = (await r.json()).error?.message; } catch (_) {} throw e; }
+    if (!r.ok) { const e = new Error('ors'); e.status = r.status; try { const j = await r.json(); e.detail = typeof j.error === 'string' ? j.error : (j.error?.message || j.message); } catch (_) {} throw e; }
     const coords = (await r.json()).features[0].geometry.coordinates;
     return { type, ...analyse(coords.map(c => ({ lat: c[1], lon: c[0], ele: c[2] ?? null, t: null }))) };
   };
@@ -402,7 +415,7 @@ async function genLoops() {
   const ok = res.filter(r => r.status === 'fulfilled').map(r => r.value);
   if (!ok.length) {
     const e = res[0].reason || {};
-    return fail(e.status === 401 || e.status === 403 ? 'Clé openrouteservice refusée. Vérifiez-la dans les Réglages.'
+    return fail(e.status === 401 || e.status === 403 ? `Clé openrouteservice refusée (code ${e.status}${e.detail ? ' : ' + e.detail : ''}). Vérifiez-la dans les Réglages.`
       : e.status === 429 ? 'Quota openrouteservice atteint. Réessayez dans une minute.'
       : e.detail ? 'Le service n\'a pas trouvé de boucle : ' + e.detail
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
@@ -423,11 +436,12 @@ async function saveLoop(n) {
 
 function loopsHtml() {
   const i = S.idea, type = i.type || 'vtt';
-  const starts = [['pos', 'Ma position actuelle'], ['map', 'Le centre de la carte'], ...S.tracks.map(t => [t.id, 'Départ de « ' + t.name + ' »'])];
+  const starts = [['pos', 'Ma position actuelle'], ['pick', S.pick ? 'Le point choisi sur la carte' : 'Un point à choisir sur la carte'], ['map', 'Le centre de la carte'], ...S.tracks.map(t => [t.id, 'Départ de « ' + t.name + ' »'])];
   return `<h2>Créer une nouvelle boucle</h2>
   <div class="box">
     <p class="muted small">Avec les mêmes critères, l'application trace jusqu'à trois boucles inédites sur les chemins adaptés à la pratique (${TYPES[type].label}${i.type ? '' : ', par défaut'}).</p>
     <div class="field"><label for="i-start">Point de départ</label>${sel('data-i="start"', i.start, starts, 'i-start')}</div>
+    <p class="muted small">${i.start === 'pick' ? (S.pick ? 'Départ placé (point violet). Cliquez ailleurs sur la carte pour le déplacer.' : (innerWidth < 900 ? 'Ouvrez l\'onglet « Carte » et touchez l\'endroit du départ.' : 'Cliquez sur la carte à l\'endroit du départ.')) : 'Astuce : un clic sur la carte place le départ où vous voulez.'}</p>
     <button class="btn primary block" data-act="loops">Proposer des boucles</button>
     ${S.loopMsg ? `<p class="small" style="margin-top:8px">${esc(S.loopMsg)}</p>` : ''}
   </div>
@@ -505,7 +519,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 2.1 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 2.2 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -593,7 +607,7 @@ document.addEventListener('change', async e => {
   if (el.id === 'file') { const files = [...el.files]; el.value = ''; return importFiles(files); }
   if (el.id === 'restore') { const f = el.files[0]; el.value = ''; return f && restore(f); }
   if (d.f) { S.f[d.f] = el.value; return render(true); }
-  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type') render(); return; }
+  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start') render(); return; }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }
   if (d.def) { if (el.value) S.settings.defaults[d.def] = el.value; else delete S.settings.defaults[d.def]; return saveBikes(); }
