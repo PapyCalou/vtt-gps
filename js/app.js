@@ -425,17 +425,42 @@ async function routeThrough(type, pts) {
   return j.trip.legs.flatMap(l => decode6(l.shape));
 }
 
+// Calcul sur sentiers : serveur public BRouter (brouter.de), sans compte, avec des profils qui fuient le goudron.
+const BROUTER = 'https://brouter.de/brouter';
+const BR_PROFILE = { vtt: { file: 'mtb' }, gravel: { file: 'gravel' }, rando: { file: 'hiking-mountain' }, route: { builtin: 'fastbike' } };
+const brIds = {};
+async function brProfile(type, force) {
+  const p = BR_PROFILE[type];
+  if (p.builtin) return p.builtin;
+  if (brIds[type] && !force) return brIds[type];
+  const text = await (await fetch(`profiles/${p.file}.brf`)).text();
+  const j = await (await fetch(BROUTER + '/profile', { method: 'POST', body: text })).json();
+  if (j.error || !j.profileid) { const e = new Error('profil'); e.status = 400; e.detail = j.error; throw e; }
+  return (brIds[type] = j.profileid);
+}
+async function brRoute(type, pts) {
+  const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson`);
+  let r = await ask(await brProfile(type));
+  if (!r.ok && !BR_PROFILE[type].builtin) {
+    const txt = await r.clone().text();
+    if (/profile/i.test(txt)) r = await ask(await brProfile(type, true));   // profil expiré côté serveur : on le renvoie
+  }
+  if (!r.ok) { const e = new Error('brouter'); e.status = r.status; e.detail = (await r.text()).slice(0, 200); throw e; }
+  return (await r.json()).features[0].geometry.coordinates.map(c => [c[1], c[0], c[2]]);
+}
+
 // Une boucle = le départ et trois points répartis sur un cercle ; le rayon est ajusté une fois pour approcher la distance voulue.
-async function makeLoop(type, start, km, bearing, clockwise) {
+async function makeLoop(type, start, km, bearing, clockwise, engine) {
   let radius = km * 1000 / (2 * Math.PI * 1.4), coords;
   for (let pass = 0; pass < 2; pass++) {
     const center = dest(start, bearing, radius);
     const way = [1, 2, 3].map(k => dest(center, bearing + 180 + (clockwise ? 90 : -90) * k, radius));
-    coords = await routeThrough(type, [start, ...way, start]);
+    coords = engine === 'valhalla' ? await routeThrough(type, [start, ...way, start]) : await brRoute(type, [start, ...way, start]);
     let len = 0; for (let i = 1; i < coords.length; i++) len += hav(coords[i - 1], coords[i]);
     if (Math.abs(len / 1000 - km) / km < 0.12) break;
     radius *= Math.max(0.4, Math.min(2.5, km * 1000 / len));
   }
+  if (engine !== 'valhalla') return { type, ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
   let h = [];
   try { h = (await valhalla('/height', { range: false, shape: coords.map(c => ({ lat: c[0], lon: c[1] })) })).height || []; } catch (_) { /* sans altitude : la boucle reste utilisable */ }
   return { type, ...analyse(coords.map((c, i) => ({ lat: c[0], lon: c[1], ele: h[i] ?? null, t: null }))) };
@@ -452,14 +477,15 @@ function knownNetwork(type) {
 // Compose des boucles en enchaînant des tronçons de sorties déjà enregistrées.
 function genKnownLoops(type, start, km, dp, fail) {
   const net = knownNetwork(type);
-  if (!net) return fail(`Vous n'avez pas encore de sortie ${TYPES[type].label} : importez-en, ou choisissez « Nouveaux chemins ».`);
+  if (!net) return false;
   const near = nearest(net, start);
-  if (near.dist > 400) return fail(`Aucune de vos sorties ${TYPES[type].label} ne passe à moins de 400 m de ce point (la plus proche est à ${fr(near.dist / 1000, 1)} km). Rapprochez le départ d'un de vos tracés.`);
+  if (near.dist > 400) return false;
   const found = composeLoops(net, near.node, km * 1000);
   if (!found.length) return fail('Vos tracés ne permettent pas de boucle de cette longueur depuis ce point. Essayez une distance plus courte ou un autre départ.');
   const loops = found.map(f => ({ type, known: true, overlap: f.overlap, ...analyse(f.coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2], t: null }))) }));
   const score = l => Math.abs(l.stats.km - km) / km + l.overlap * 1.5 + (dp ? Math.abs((l.stats.dplus || 0) - dp) / dp : 0);
   S.loops = loops.sort((a, b) => score(a) - score(b)).slice(0, 3); S.loopSel = 0; S.loopMsg = ''; render(true);
+  return true;
 }
 
 // Trace plusieurs boucles dans des directions différentes et garde les trois plus proches de la demande.
@@ -476,13 +502,20 @@ async function genLoops() {
   if (i.net !== 'new') {
     S.loopMsg = 'Composition de boucles sur vos sentiers…'; S.loops = null; render();
     await new Promise(r => setTimeout(r, 30));          // laisser le message s'afficher avant le calcul
-    return genKnownLoops(type, start, km, +i.dp || 0, fail);
-  }
-  const base = Math.random() * 360, ok = []; let lastErr = null;
+    if (genKnownLoops(type, start, km, +i.dp || 0, fail) !== false) return;
+    S.loopNote = `Aucune de vos sorties ${TYPES[type].label} ne passe près de ce point : boucles calculées sur de nouveaux sentiers.`;
+  } else S.loopNote = '';
+  const base = Math.random() * 360, ok = []; let lastErr = null, engine = 'brouter';
   for (let n = 0; n < 4; n++) {
-    S.loopMsg = `Calcul de boucles d'environ ${fr(km)} km… (${n + 1} sur 4)`; S.loops = null; render();
-    try { ok.push(await makeLoop(type, start, km, base + n * 90, n % 2 === 0)); } catch (e) { lastErr = e; }
+    S.loopMsg = `Calcul de boucles d'environ ${fr(km)} km sur sentiers… (${n + 1} sur 4)`; S.loops = null; render();
+    try { ok.push(await makeLoop(type, start, km, base + n * 90, n % 2 === 0, engine)); }
+    catch (e) {
+      lastErr = e;
+      // Serveur de sentiers injoignable : on bascule sur le calculateur de secours pour le reste de la recherche.
+      if (!e.status && engine === 'brouter') { engine = 'valhalla'; n--; }
+    }
   }
+  S.loopEngine = engine;
   if (!ok.length) {
     const e = lastErr || {};
     return fail(e.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.'
@@ -509,8 +542,8 @@ function loopsHtml() {
   return `<h2>Créer une nouvelle boucle</h2>
   <div class="box">
     <p class="muted small">Avec les mêmes critères, l'application propose jusqu'à trois boucles inédites (${TYPES[type].label}${i.type ? '' : ', par défaut'}).</p>
-    <div class="field"><label for="i-net">Itinéraire</label>${sel('data-i="net"', i.net, [['known', 'Mes sentiers connus'], ['new', 'Nouveaux chemins (souvent sur route)']], 'i-net')}</div>
-    <p class="muted small">${i.net === 'new' ? 'Le calcul automatique ne sait pas distinguer un beau sentier d\'une route : à réserver à la découverte d\'un secteur inconnu.' : 'Les boucles enchaînent des tronçons de vos sorties ' + TYPES[type].label + ' qui se croisent, de préférence dans le sens où vous les avez roulés.'}</p>
+    <div class="field"><label for="i-net">Itinéraire</label>${sel('data-i="net"', i.net, [['known', 'Mes sentiers connus'], ['new', 'Nouveaux sentiers (secteur inconnu)']], 'i-net')}</div>
+    <p class="muted small">${i.net === 'new' ? 'Calcul automatique avec un profil ' + TYPES[type].label + ' qui privilégie les sentiers et les pistes et évite le goudron autant que possible.' : 'Les boucles enchaînent des tronçons de vos sorties ' + TYPES[type].label + ' qui se croisent, de préférence dans le sens où vous les avez roulés.'}</p>
     <div class="field"><label for="i-start">Point de départ</label>${sel('data-i="start"', i.start, starts, 'i-start')}</div>
     <p class="muted small">${i.start === 'pick' ? (S.pick ? 'Départ placé (point violet). Cliquez ailleurs sur la carte pour le déplacer.' : (innerWidth < 900 ? 'Ouvrez l\'onglet « Carte » et touchez l\'endroit du départ.' : 'Cliquez sur la carte à l\'endroit du départ.')) : 'Astuce : un clic sur la carte place le départ où vous voulez.'}</p>
     <button class="btn primary block" data-act="loops">Proposer des boucles</button>
@@ -522,7 +555,7 @@ function loopsHtml() {
       <span class="foot"><span class="pill" style="--lc:${LEVELS[difficulty(l.type, l.stats.km, l.stats.dplus)].color}">${LEVELS[difficulty(l.type, l.stats.km, l.stats.dplus)].label}</span>${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
-    <p class="muted small" style="margin-top:8px">${S.loops[0].known ? 'Boucles assemblées à partir de vos propres traces : vérifiez les enchaînements sur la carte avant de partir.' : 'Tracés calculés automatiquement à partir d\'OpenStreetMap : vérifiez sur la carte avant de partir, certains chemins peuvent être privés ou impraticables.'}</p>` : ''}`;
+    <p class="muted small" style="margin-top:8px">${S.loops[0].known ? 'Boucles assemblées à partir de vos propres traces : vérifiez les enchaînements sur la carte avant de partir.' : (S.loopNote ? S.loopNote + ' ' : '') + (S.loopEngine === 'valhalla' ? 'Le serveur de sentiers était injoignable : calcul de secours, plus routier. ' : '') + 'Tracés calculés automatiquement à partir d\'OpenStreetMap : vérifiez sur la carte avant de partir, certains chemins peuvent être privés ou impraticables.'}</p>` : ''}`;
 }
 
 const BIKE_FIELDS = [['brand', 'Marque'], ['model', 'Modèle'], ['year', 'Année'], ['frame', 'Taille du cadre'], ['wheels', 'Roues'], ['tyres', 'Pneus (modèle, section)'],
@@ -587,7 +620,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.1 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {

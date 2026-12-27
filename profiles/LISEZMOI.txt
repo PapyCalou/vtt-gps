@@ -1,0 +1,4 @@
+Profils de calcul d'itinéraires issus du projet BRouter (https://github.com/abrensch/brouter),
+dossier misc/profiles2, sous licence MIT (Copyright (c) 2019 BRouter contributors).
+mtb.brf et gravel.brf reposent sur les profils de Poutnik (https://github.com/poutnikl/Brouter-profiles).
+Ils sont envoyés tels quels au serveur public brouter.de pour calculer les boucles.
