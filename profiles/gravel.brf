@@ -31,7 +31,7 @@ assign prefer_cycle_routes false # %prefer_cycle_routes% | Enable to prefer cycl
 assign consider_elevation false # %consider_elevation% | Enable to consider elevation | boolean
 assign prefer_forests false # %prefer_forests% | Enable to prefer forest areas | boolean
 assign prefer_rivers false # %prefer_rivers% | Enable to prefer river valleys | boolean
-assign avoid_towns false # %avoid_towns% | Enable to avoid urban areas | boolean
+assign avoid_towns true # %avoid_towns% | Enable to avoid urban areas | boolean
 assign avoid_noise false # %avoid_noise% | Enable to avoid noisy areas | boolean
 
 # with engine defaults, long parts of routing to via points may be removed
@@ -124,7 +124,7 @@ assign smoothnesspenalty
         switch highway=cycleway                                                                1.2
         # handle non-specific tags last
         switch surface=unpaved                                  switch not assume_wet_conditions 1.6 3.0
-        switch surface=ground|grass|dirt|earth|mud|clay|laterite|sand    switch not assume_wet_conditions 2.6 4.0
+        switch surface=ground|grass|dirt|earth|mud|clay|sand    switch not assume_wet_conditions 2.6 4.0
         # default smoothness
                                         switch not assume_wet_conditions 1.6 3.2
 
@@ -168,7 +168,7 @@ assign tracktypepenalty
                                1.0
 
 assign is_paved
-    and not surface=ground|grass|dirt|earth|mud|clay|laterite|sand|pebblestone|gravel|fine_gravel|compacted
+    and not surface=ground|grass|dirt|earth|mud|clay|sand|pebblestone|gravel|fine_gravel|compacted
     or highway=primary|primary_link|secondary|secondary_link|tertiary|tertiary_link
     or surface=asphalt|concrete|paved|paving_stones|sett|cobblestone|metal
     or highway=road|unclassified|residential|living_street|service
@@ -245,11 +245,11 @@ assign townpenalty
     switch avoid_towns
         switch estimated_town_class=   1.0
         switch estimated_town_class=1  1.2
-        switch estimated_town_class=2  1.4
-        switch estimated_town_class=3  1.6
-        switch estimated_town_class=4  1.8
-        switch estimated_town_class=5  2.0
-        switch estimated_town_class=6  2.2 1 1
+        switch estimated_town_class=2  1.5
+        switch estimated_town_class=3  2.0
+        switch estimated_town_class=4  2.6
+        switch estimated_town_class=5  3.2
+        switch estimated_town_class=6  4.0 1 1
 
 assign costfactor
     multiply notcycleroutepenalty multiply noriverpenalty
@@ -261,6 +261,7 @@ assign costfactor
     multiply switch bicycle=use_sidepath 1.6 1
     multiply switch nobikeaccess 6 1
     multiply tracktypepenalty
+    switch    route=ferry                                       10000 # VTT-GPS : jamais de bateau
     switch or highway=motorway|motorway_link motorroad=yes      10000
     switch    and nobikeaccess nofootaccess                     10000
     switch    highway= switch not route=ferry                   10000 2

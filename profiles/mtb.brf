@@ -30,7 +30,7 @@
   assign   consider_elevation     1 # 1 as default
   assign   consider_smoothness    1 # 1 as default
   assign   allow_steps            0 # 1 as default
-  assign   allow_ferries          1 # 1 as default
+  assign   allow_ferries          0 # VTT-GPS : jamais de bateau (1 as default)
   assign   allow_traffic_penalty  1 # 1 as default
 
   assign   StrictNOBicycleaccess          0 # 0 allows but penalizes foot only access / 1 forbides foot only access.
@@ -447,6 +447,15 @@ assign any_cycleroute
     if hascycleway then min 0.3 trafficpenalty0
     else trafficpenalty0
 
+  # VTT-GPS : la pleine ville coûte cher, la boucle la contourne dès qu'un autre chemin existe.
+  assign town_penalty
+    switch estimated_town_class=1  1
+    switch estimated_town_class=2  2
+    switch estimated_town_class=3  4
+    switch estimated_town_class=4  8
+    switch estimated_town_class=5  12
+    switch estimated_town_class=6  16 0
+
   # bend /trafficpenalties
 
   # bstart /costfactors
@@ -464,7 +473,7 @@ assign any_cycleroute
     switch    route=ferry    switch allow_ferries 5.67 10000
     switch    highway=construction                     10000
 
-    add highwayclass_basefactor   add not_isbike_penalty   add unsafe_penalty   max penaltymax   nonpath_penalty
+    add highwayclass_basefactor   add not_isbike_penalty   add unsafe_penalty   add town_penalty   max penaltymax   nonpath_penalty
    )
 
     assign isCFgt9997       greater rawcostfactor 9997
