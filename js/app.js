@@ -11,25 +11,46 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const fr = (n, d = 0) => n == null ? '—' : n.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
 const frDate = d => d ? new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const L = window.L;
-const NO_FILTER = { type: '', year: '', month: '', country: '', region: '', sector: '', km: '', dp: '', dur: '', diff: '' };
+const NO_FILTER = { type: '', year: '', month: '', country: '', region: '', sector: '', km: '', dp: '', dur: '', diff: '', fav: false, near: '' };
 
 const S = {
   tracks: [], bikes: [],
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
   tab: 'sorties', sel: null, editBike: null, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
-  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30 }, ideaRes: null,
+  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30 }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null,
 };
 
 /* ---------- Valeurs dérivées ---------- */
 
-function factor(type) {
-  const r = S.tracks.filter(t => t.type === type && t.stats.mov).map(t => t.stats.mov / estimate(type, t.stats.km, t.stats.dplus)).sort((a, b) => a - b);
-  return r.length ? r[Math.floor(r.length / 2)] : 1;
+// Repères personnels tirés des sorties chronométrées. Calculés une seule fois par affichage, car toute la liste s'en sert.
+let refs;
+function personal() {
+  if (refs) return refs;
+  setTimeout(() => { refs = null; }, 0);
+  const mid = a => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
+  const timed = S.tracks.filter(t => t.stats.mov), factors = {};
+  for (const type in TYPES) factors[type] = mid(timed.filter(t => t.type === type).map(t => t.stats.mov / estimate(type, t.stats.km, t.stats.dplus))) ?? 1;
+  // Sortie habituelle à vélo ou à pied : celle du milieu sur les douze derniers mois, ou sur tout l'historique s'il y en a moins de dix.
+  const since = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10), usual = {};
+  for (const bike of [true, false]) {
+    const all = timed.filter(t => TYPES[t.type].bike === bike), recent = all.filter(t => (t.date || '') >= since);
+    usual[bike] = mid((recent.length >= 10 ? recent : all).map(t => estimate(t.type, t.stats.km, t.stats.dplus, factors[t.type]))) ?? 2.5 * 3600;
+  }
+  return (refs = { factors, usual });
 }
+const factor = type => personal().factors[type];
+const calcLevel = (type, st) => difficulty(estimate(type, st.km, st.dplus, factor(type)), personal().usual[TYPES[type].bike]);
 const durOf = t => t.stats.mov ?? estimate(t.type, t.stats.km, t.stats.dplus, factor(t.type));
-const levelOf = t => t.diff != null ? t.diff : difficulty(t.type, t.stats.km, t.stats.dplus);
+const levelOf = t => t.diff != null ? t.diff : calcLevel(t.type, t.stats);
+// Sortie faite dont la difficulté ressentie n'a pas encore été notée ; l'accueil ne la demande que pour les sorties récentes.
+const toRate = t => t.status !== 'afaire' && t.diff == null;
+const ASK_DAYS = 14;
+function askList() {
+  const since = new Date(Date.now() - ASK_DAYS * 864e5).toISOString().slice(0, 10);
+  return S.tracks.filter(t => toRate(t) && !t.noAsk && (t.date || '') >= since).sort((a, b) => b.date.localeCompare(a.date));
+}
 const fromMe = t => S.pos ? hav(S.pos, t.pts[0]) / 1000 : null;
 const placeOfTrack = t => placeOf(t.pts[0]);
 const bikeOf = t => S.bikes.find(b => b.id === t.bikeId);
@@ -60,7 +81,8 @@ function visible() {
     (!f.type || t.type === f.type) && (!f.sector || t.sector === f.sector) && inPlace(t, f) &&
     (!f.year || (t.date || '').slice(0, 4) === f.year) && (!f.month || (t.date || '').slice(5, 7) === f.month) &&
     inRange(t.stats.km, 'km', f.km) && inRange(t.stats.dplus || 0, 'dp', f.dp) &&
-    inRange(durOf(t) / 3600, 'dur', f.dur) && (f.diff === '' || levelOf(t) === +f.diff));
+    inRange(durOf(t) / 3600, 'dur', f.dur) && (f.diff === '' || (f.diff === 'none' ? toRate(t) : levelOf(t) === +f.diff)) &&
+    (!f.fav || t.fav) && (!f.near || !S.pos || fromMe(t) <= +f.near));
   const by = {
     date: (a, b) => (b.date || '').localeCompare(a.date || ''),
     km: (a, b) => b.stats.km - a.stats.km,
@@ -156,15 +178,17 @@ function showPick() {
   pickMarker.setLatLng(S.pick);
 }
 
-function locate() {
-  if (!navigator.geolocation) return toast('La localisation n\'est pas disponible sur cet appareil.');
+// forFilter : position demandée par le filtre de proximité ; la carte cadre alors les sorties trouvées, et le filtre est retiré en cas d'échec.
+function locate(forFilter = false) {
+  const failed = msg => { toast(msg); if (forFilter) { S.f.near = ''; render(); } };
+  if (!navigator.geolocation) return failed('La localisation n\'est pas disponible sur cet appareil.');
   toast('Recherche de votre position…');
   navigator.geolocation.getCurrentPosition(p => {
     S.pos = [p.coords.latitude, p.coords.longitude]; showPos();
     if (S.f.sort === 'date') S.f.sort = 'near';
     if (!S.sel) map.setView(S.pos, Math.max(map.getZoom(), 11));
-    toast('Position trouvée. Les sorties sont classées par proximité.'); render();
-  }, () => toast('Position introuvable. Autorisez la localisation pour ce site dans les réglages du navigateur.'), { enableHighAccuracy: true, timeout: 15000 });
+    toast('Position trouvée. Les sorties sont classées par proximité.'); render(forFilter);
+  }, () => failed('Position introuvable. Autorisez la localisation pour ce site dans les réglages du navigateur.'), { enableHighAccuracy: true, timeout: 15000 });
 }
 
 /* ---------- Import, export, partage ---------- */
@@ -272,12 +296,25 @@ const typeOpts = () => Object.entries(TYPES).map(([k, T]) => [k, T.label]);
 
 function cardHtml(t, extra = '') {
   const lv = LEVELS[levelOf(t)], d = fromMe(t);
-  return `<li><button class="card" data-act="open" data-id="${t.id}" style="--tc:${TYPES[t.type].color}">
+  return `<li class="starred"><button class="card" data-act="open" data-id="${t.id}" style="--tc:${TYPES[t.type].color}">
     <span class="ttl">${esc(t.name)}</span>
     <span class="sub">${TYPES[t.type].label} · ${esc(t.sector)}${t.date ? ' · ' + frDate(t.date) : ''}</span>
     <span class="nums"><span><b>${fr(t.stats.km, 1)}</b> km</span><span><b>${fr(t.stats.dplus)}</b> m D+</span><span><b>${fmtDur(durOf(t))}</b></span></span>
-    <span class="foot"><span class="pill" style="--lc:${lv.color}">${lv.label}</span>${t.status === 'afaire' ? '<span class="tag">À faire</span>' : ''}${d != null ? `<span class="tag">à ${fr(d, d < 10 ? 1 : 0)} km de vous</span>` : ''}${extra}</span>
-  </button></li>`;
+    <span class="foot"><span class="pill" style="--lc:${lv.color}">${lv.label}</span>${t.diff != null ? '<span class="tag">Votre ressenti</span>' : ''}${t.status === 'afaire' ? '<span class="tag">À faire</span>' : ''}${d != null ? `<span class="tag">à ${fr(d, d < 10 ? 1 : 0)} km de vous</span>` : ''}${extra}</span>
+  </button>${starHtml(t)}</li>`;
+}
+
+const starHtml = t => `<button class="star" data-act="fav" data-id="${t.id}" aria-pressed="${!!t.fav}" aria-label="${t.fav ? 'Retirer des favoris' : 'Ajouter aux favoris'}" title="${t.fav ? 'Retirer des favoris' : 'Ajouter aux favoris'}">${t.fav ? '★' : '☆'}</button>`;
+const feelHtml = t => `<div class="feel" role="group" aria-label="Difficulté ressentie">${LEVELS.map((l, i) => `<button data-act="feel" data-id="${t.id}" data-v="${i}" aria-pressed="${t.diff === i}" style="--lc:${l.color}">${l.label}</button>`).join('')}</div>`;
+
+// Question posée en haut de la liste après une sortie récente.
+function askHtml() {
+  const list = askList(), t = list[0];
+  if (!t) return '';
+  return `<div class="box ask"><p><b>Comment avez-vous ressenti cette sortie ?</b></p>
+    <p class="muted small">${esc(t.name)} · ${frDate(t.date)} · ${fr(t.stats.km, 1)} km · ${fr(t.stats.dplus)} m D+</p>
+    ${feelHtml(t)}
+    <div class="askfoot"><button class="link" data-act="noask" data-id="${t.id}">Ne pas noter</button>${list.length > 1 ? `<span class="muted small">Encore ${list.length - 1} à noter ensuite</span>` : ''}</div></div>`;
 }
 
 function viewList() {
@@ -286,8 +323,10 @@ function viewList() {
   const same = a => a.map(v => [v, v]);
   const chip = (v, label, color) => `<button class="chip" data-act="ftype" data-v="${v}" aria-pressed="${f.type === v}" style="--tc:${color}">${label}</button>`;
   return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${S.tracks.length}</span><button class="btn primary" data-act="import">Importer des GPX</button></div>
-  <div class="chips">${chip('', 'Toutes', 'var(--muted)')}${Object.entries(TYPES).map(([k, T]) => chip(k, T.label, T.color)).join('')}</div>
+  ${askHtml()}
+  <div class="chips">${chip('', 'Toutes', 'var(--muted)')}${Object.entries(TYPES).map(([k, T]) => chip(k, T.label, T.color)).join('')}<button class="chip favchip" data-act="ffav" aria-pressed="${f.fav}">★ Favoris</button></div>
   <div class="filters">
+    ${sel('data-f="near" aria-label="Départ près de ma position"', f.near, [['', 'Départ : partout'], ...['5', '10', '20', '50'].map(k => [k, `À moins de ${k} km de moi`])], 'f-near')}
     ${sel('data-f="year" aria-label="Année"', f.year, [['', 'Toutes les années'], ...same(years)], 'f-year')}
     ${sel('data-f="month" aria-label="Mois"', f.month, [['', 'Tous les mois'], ...MONTHS], 'f-month')}
     ${sel('data-f="country" aria-label="Pays"', f.country, [['', 'Tous les pays'], ...same(countries())], 'f-country')}
@@ -296,11 +335,11 @@ function viewList() {
     ${sel('data-f="km" aria-label="Distance"', f.km, [['', 'Toutes distances'], ['0-20', 'Moins de 20 km'], ['20-35', '20 à 35 km'], ['35-50', '35 à 50 km'], ['50+', 'Plus de 50 km']], 'f-km')}
     ${sel('data-f="dp" aria-label="Dénivelé"', f.dp, [['', 'Tous dénivelés'], ['0-400', 'Moins de 400 m'], ['400-800', '400 à 800 m'], ['800-1200', '800 à 1 200 m'], ['1200+', 'Plus de 1 200 m']], 'f-dp')}
     ${sel('data-f="dur" aria-label="Durée"', f.dur, [['', 'Toutes durées'], ['0-1.5', 'Moins de 1 h 30'], ['1.5-2.5', '1 h 30 à 2 h 30'], ['2.5-4', '2 h 30 à 4 h'], ['4+', 'Plus de 4 h']], 'f-dur')}
-    ${sel('data-f="diff" aria-label="Difficulté"', f.diff, [['', 'Toutes difficultés'], ...LEVELS.map((l, i) => [i, l.label])], 'f-diff')}
+    ${sel('data-f="diff" aria-label="Difficulté"', f.diff, [['', 'Toutes difficultés'], ...LEVELS.map((l, i) => [i, l.label]), ['none', 'Ressenti à noter']], 'f-diff')}
     ${sel('data-f="sort" aria-label="Tri"', f.sort, [['date', 'Tri : plus récentes'], ['km', 'Tri : distance'], ['dp', 'Tri : dénivelé'], ['name', 'Tri : nom'], ...(S.pos ? [['near', 'Tri : proximité']] : [])], 'f-sort')}
   </div>
   ${!S.tracks.length ? `<div class="empty"><p><b>Aucune sortie pour l'instant.</b></p><p class="muted">Importez vos fichiers GPX exportés de Garmin Connect ou de Strava, ou reçus d'amis. Sur ordinateur, vous pouvez aussi les glisser sur cette page.</p><button class="btn primary" data-act="import">Importer des GPX</button></div>`
-    : !list.length ? `<div class="empty"><p class="muted">Aucune sortie ne correspond à ces filtres.</p><button class="btn" data-act="resetf">Effacer les filtres</button></div>`
+    : !list.length ? `<div class="empty"><p class="muted">${f.fav && !S.tracks.some(t => t.fav) ? 'Vous n\'avez pas encore de favori. Touchez l\'étoile ☆ d\'une sortie pour l\'ajouter.' : 'Aucune sortie ne correspond à ces filtres.'}</p><button class="btn" data-act="resetf">Effacer les filtres</button></div>`
     : `<ul class="cards">${list.map(t => cardHtml(t)).join('')}</ul>`}`;
 }
 
@@ -342,11 +381,11 @@ function bindProfile(t) {
 }
 
 function viewDetail(t) {
-  const st = t.stats, lv = levelOf(t), T = TYPES[t.type], p0 = t.pts[0], ll = `${p0[0]},${p0[1]}`;
+  const st = t.stats, T = TYPES[t.type], p0 = t.pts[0], ll = `${p0[0]},${p0[1]}`;
   const sectors = [...new Set(S.tracks.map(x => x.sector))];
   const bikes = S.bikes.filter(b => b.type === t.type).concat(S.bikes.filter(b => b.type !== t.type));
   return `<button class="back" data-act="close">‹ Toutes les sorties</button>
-  <input class="title-input" type="text" id="d-name" data-d="name" value="${esc(t.name)}" aria-label="Nom de la sortie">
+  <div class="titlerow"><input class="title-input" type="text" id="d-name" data-d="name" value="${esc(t.name)}" aria-label="Nom de la sortie">${starHtml(t)}</div>
   <p class="muted small">${t.date ? frDate(t.date) + ' · ' : ''}${st.loop ? 'Boucle' : 'Aller simple (arrivée différente du départ)'}${!t.typeSure ? ' · type à confirmer' : ''}</p>
   <div class="stats">
     <div><b>${fr(st.km, 1)} km</b><span>Distance</span></div>
@@ -357,6 +396,8 @@ function viewDetail(t) {
     <div><b>${st.maxGrade != null ? st.maxGrade + ' %' : '—'}</b><span>Pente max sur 100 m</span></div>
   </div>
   ${profileSvg(t)}
+  <h2>Difficulté ressentie</h2>
+  <div class="box">${t.status === 'afaire' ? '' : feelHtml(t)}<p class="muted small">${t.status === 'afaire' ? 'Vous pourrez la noter quand la sortie sera « Déjà faite ». ' : t.diff != null ? 'Touchez de nouveau votre choix pour l\'effacer. ' : ''}Difficulté calculée : ${LEVELS[calcLevel(t.type, st)].label.toLowerCase()}, d'après la distance, le dénivelé, votre rythme et vos sorties habituelles.</p></div>
   <h2>Envoyer vers le GPS</h2>
   <div class="row"><button class="btn primary" data-act="share">Envoyer vers Garmin / partager</button><button class="btn" data-act="dl">Télécharger le .GPX</button></div>
   <h2>Point de départ</h2>
@@ -366,12 +407,10 @@ function viewDetail(t) {
   <div class="grid2">
     <div class="field"><label for="d-type">Type de sortie</label>${sel('data-d="type"', t.type, typeOpts(), 'd-type')}</div>
     <div class="field"><label for="d-sector">Secteur</label><input type="text" id="d-sector" data-d="sector" value="${esc(t.sector)}" list="sectors"><datalist id="sectors">${sectors.map(s => `<option value="${esc(s)}">`).join('')}</datalist></div>
-    <div class="field"><label for="d-diff">Difficulté</label>${sel('data-d="diff"', t.diff ?? '', [['', `Calculée : ${LEVELS[difficulty(t.type, st.km, st.dplus)].label}`], ...LEVELS.map((l, i) => [i, l.label])], 'd-diff')}</div>
     <div class="field"><label for="d-status">Statut</label>${sel('data-d="status"', t.status, [['fait', 'Déjà faite'], ['afaire', 'À faire']], 'd-status')}</div>
   </div>
   ${T.bike ? `<div class="field"><label for="d-bike">Vélo utilisé</label>${sel('data-d="bikeId"', t.bikeId || '', [['', S.bikes.length ? 'Non renseigné' : 'Aucun vélo enregistré (rubrique Vélos)'], ...bikes.map(b => [b.id, `${b.name} (${TYPES[b.type].label})`])], 'd-bike')}</div>` : ''}
   <div class="field"><label for="d-notes">Notes (état du terrain, passages techniques…)</label><textarea id="d-notes" data-d="notes">${esc(t.notes)}</textarea></div>
-  <p><span class="pill" style="--lc:${LEVELS[lv].color}">${LEVELS[lv].label}</span></p>
   <button class="btn danger" data-act="del">Supprimer cette sortie</button>`;
 }
 
@@ -390,8 +429,36 @@ function viewIdeas() {
     <label class="check"><input type="checkbox" id="i-near" data-i="near"${i.near ? ' checked' : ''}> Départ à moins de <input type="number" id="i-radius" data-i="radius" min="1" max="300" value="${i.radius}" style="width:74px" aria-label="Rayon en km"> km de ma position</label>
     <p style="margin-top:12px"><button class="btn primary block" data-act="idea">Chercher</button></p>
   </div>
-  ${res ? (res.length ? `<h2>Les plus proches de votre demande</h2><ul class="cards">${res.map(r => cardHtml(r.t, `<span class="tag">${r.why}</span>`)).join('')}</ul>` : `<div class="empty"><p class="muted">Aucune sortie ne convient. Élargissez la pratique ou le rayon.</p></div>`) : ''}
-  ${loopsHtml()}`;
+  ${S.ideaFavs?.length ? `<h2>Dans vos favoris</h2>${ideaCards(S.ideaFavs)}` : ''}
+  ${res ? (res.length ? `<h2>${S.ideaFavs?.length ? 'Vos autres sorties' : 'Les plus proches de votre demande'}</h2>${ideaCards(res)}` : S.ideaFavs?.length ? '' : `<div class="empty"><p class="muted">Aucune sortie ne convient. Élargissez la pratique ou le rayon.</p></div>`) : ''}
+  ${loopsHtml()}
+  ${loopFavsHtml()}`;
+}
+
+// Classe des sorties selon leur écart avec la demande (temps, ou distance et dénivelé).
+function rankIdeas(list) {
+  const i = S.idea;
+  return list.map(t => {
+    if (i.mode === 'dur') { const d = durOf(t); return { t, s: Math.abs(d / 3600 - +i.dur) / +i.dur, why: gapTag(d, +i.dur) }; }
+    const gk = t.stats.km - +i.km, gd = i.dp ? (t.stats.dplus || 0) - +i.dp : 0;
+    return { t, s: Math.abs(gk) / +i.km + (i.dp ? Math.abs(gd) / +i.dp : 0), why: `${gk >= 0 ? '+' : '−'} ${fr(Math.abs(gk), 1)} km${i.dp ? `, ${gd >= 0 ? '+' : '−'} ${fr(Math.abs(gd))} m` : ''}` };
+  }).sort((a, b) => a.s - b.s);
+}
+// Trois favoris au plus, sans ceux qui s'écartent de plus de moitié de la demande.
+const favIdeas = ranked => ranked.filter(r => r.t.fav && r.s <= 0.5).slice(0, 3);
+
+// Favoris proposés à côté des nouvelles boucles quand le départ est la position actuelle.
+function favsForLoops() {
+  const i = S.idea;
+  if (!S.pos || (i.start !== 'pos' && i.start !== 'around')) return null;
+  const km = i.start === 'pos' ? 15 : +(i.around === 'x' ? i.aroundKm : i.around);
+  return { km, list: favIdeas(rankIdeas(S.tracks.filter(t => t.type === (i.type || 'vtt') && fromMe(t) <= km))) };
+}
+const ideaCards = res => `<ul class="cards">${res.map(r => cardHtml(r.t, `<span class="tag">${r.why}</span>`)).join('')}</ul>`;
+function loopFavsHtml() {
+  const f = S.loopFavs; if (!f) return '';
+  return `<h2>Vos favoris au départ de votre position</h2>${f.list.length ? ideaCards(f.list)
+    : `<p class="muted small">${S.tracks.some(t => t.fav) ? `Aucun de vos favoris ne part à moins de ${fr(f.km)} km de vous avec ces critères.` : 'Vous n\'avez pas encore de favori. Touchez l\'étoile ☆ d\'une sortie pour qu\'elle soit proposée ici.'}</p>`}`;
 }
 
 function findIdeas() {
@@ -399,11 +466,9 @@ function findIdeas() {
   if (i.near && !S.pos) { toast('Touchez d\'abord le bouton de localisation sur la carte.'); locate(); }
   let list = S.tracks.filter(t => !i.type || t.type === i.type);
   if (i.near && S.pos) list = list.filter(t => fromMe(t) <= +i.radius);
-  S.ideaRes = list.map(t => {
-    if (i.mode === 'dur') { const d = durOf(t); return { t, s: Math.abs(d / 3600 - +i.dur) / +i.dur, why: gapTag(d, +i.dur) }; }
-    const gk = t.stats.km - +i.km, gd = i.dp ? (t.stats.dplus || 0) - +i.dp : 0;
-    return { t, s: Math.abs(gk) / +i.km + (i.dp ? Math.abs(gd) / +i.dp : 0), why: `${gk >= 0 ? '+' : '−'} ${fr(Math.abs(gk), 1)} km${i.dp ? `, ${gd >= 0 ? '+' : '−'} ${fr(Math.abs(gd))} m` : ''}` };
-  }).sort((a, b) => a.s - b.s).slice(0, 5);
+  const ranked = rankIdeas(list);
+  S.ideaFavs = favIdeas(ranked);
+  S.ideaRes = ranked.filter(r => !S.ideaFavs.includes(r)).slice(0, 5);
   render();
 }
 
@@ -715,7 +780,7 @@ function loopsHtml() {
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
       <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>
-      <span class="foot"><span class="pill" style="--lc:${LEVELS[difficulty(l.type, l.stats.km, l.stats.dplus)].color}">${LEVELS[difficulty(l.type, l.stats.km, l.stats.dplus)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}
+      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
     <p class="muted small" style="margin-top:8px">Durées sans les pauses, estimées d'après la distance, le dénivelé et votre rythme habituel en ${TYPES[S.loops[0].type].label}.</p>
@@ -784,7 +849,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.8 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.9 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -807,8 +872,16 @@ const ACTIONS = {
   open: el => openTrack(el.dataset.id),
   close: () => { S.sel = null; if (S.tab === 'carte') S.tab = 'sorties'; render(true); },
   ftype: el => { S.f.type = el.dataset.v; render(true); },
+  ffav: () => { S.f.fav = !S.f.fav; render(true); },
+  fav: async el => { const t = S.tracks.find(x => x.id === el.dataset.id); t.fav = !t.fav; await saveTrack(t); toast(t.fav ? 'Ajoutée à vos favoris.' : 'Retirée de vos favoris.'); render(); },
+  feel: async el => {
+    const t = S.tracks.find(x => x.id === el.dataset.id), v = +el.dataset.v;
+    t.diff = t.diff === v ? null : v; await saveTrack(t);
+    toast(t.diff == null ? 'Ressenti effacé.' : `Ressenti noté : ${LEVELS[v].label.toLowerCase()}.`); render();
+  },
+  noask: async el => { const t = S.tracks.find(x => x.id === el.dataset.id); t.noAsk = true; await saveTrack(t); render(); },
   resetf: () => { S.f = { ...NO_FILTER, sort: S.f.sort }; render(true); },
-  locate,
+  locate: () => locate(),
   share: () => shareTrack(S.tracks.find(t => t.id === S.sel)),
   dl: () => { const f = gpxFile(S.tracks.find(t => t.id === S.sel)); download(f, f.name); },
   del: async () => {
@@ -818,7 +891,7 @@ const ACTIONS = {
     await db.delTrack(t.id); await saveSettings(); scheduleSync(); S.sel = null; render(true);
   },
   idea: findIdeas,
-  loops: genLoops,
+  loops: () => { S.loopFavs = favsForLoops(); return genLoops(); },
   showloop: el => { S.loopSel = +el.dataset.n; if (innerWidth < 900) { S.tab = 'carte'; S.loopMap = true; } render(true); },
   saveloop: el => saveLoop(+el.dataset.n),
   newbike: () => { S.editBike = 'new'; render(); },
@@ -875,7 +948,7 @@ document.addEventListener('change', async e => {
   const el = e.target, d = el.dataset;
   if (el.id === 'file') { const files = [...el.files]; el.value = ''; return importFiles(files); }
   if (el.id === 'restore') { const f = el.files[0]; el.value = ''; return f && restore(f); }
-  if (d.f) { setFilter(d.f, el.value); return render(true); }
+  if (d.f) { setFilter(d.f, el.value); render(true); if (d.f === 'near' && el.value) locate(true); return; }
   if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around') render(); return; }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }
@@ -883,7 +956,6 @@ document.addEventListener('change', async e => {
   if (d.d) {
     const t = S.tracks.find(x => x.id === S.sel); if (!t) return;
     let v = el.value;
-    if (d.d === 'diff') v = v === '' ? null : +v;
     if (d.d === 'bikeId') v = v || null;
     if (d.d === 'name' || d.d === 'sector') { v = v.trim(); if (!v) { el.value = t[d.d]; return; } }
     t[d.d] = v;

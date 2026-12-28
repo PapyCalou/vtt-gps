@@ -1,13 +1,14 @@
 // Calculs géographiques : distance, dénivelé, simplification, difficulté, durée.
 
 export const TYPES = {
-  vtt:    { label: 'VTT',       color: '#d9480f', flat: 19,  climb: 900,  kf: 1,   df: 50, bike: true },
-  gravel: { label: 'Gravel',    color: '#9a6a00', flat: 24,  climb: 1000, kf: 0.7, df: 60, bike: true },
-  route:  { label: 'Route',     color: '#1c6dd0', flat: 28,  climb: 1100, kf: 0.4, df: 80, bike: true },
-  rando:  { label: 'Randonnée', color: '#2b8a3e', flat: 4.5, climb: 500,  kf: 2.5, df: 25, bike: false },
+  vtt:    { label: 'VTT',       color: '#d9480f', flat: 19,  climb: 900,  bike: true },
+  gravel: { label: 'Gravel',    color: '#9a6a00', flat: 24,  climb: 1000, bike: true },
+  route:  { label: 'Route',     color: '#1c6dd0', flat: 28,  climb: 1100, bike: true },
+  rando:  { label: 'Randonnée', color: '#2b8a3e', flat: 4.5, climb: 500,  bike: false },
 };
 
 export const LEVELS = [
+  { label: 'Très facile',    color: '#0b7285' },
   { label: 'Facile',         color: '#2b8a3e' },
   { label: 'Modérée',        color: '#1c6dd0' },
   { label: 'Difficile',      color: '#d62828' },
@@ -106,11 +107,13 @@ export function analyse(raw) {
   };
 }
 
-/** Niveau de difficulté 0..3 selon le type, la distance et le dénivelé. */
-export function difficulty(type, km, dplus) {
-  const T = TYPES[type] || TYPES.vtt;
-  const score = km * T.kf + (dplus || 0) / T.df;
-  return score < 25 ? 0 : score < 45 ? 1 : score < 70 ? 2 : 3;
+/**
+ * Niveau de difficulté 0..4 (indice dans LEVELS) : l'effort estimé, dénivelé compris, comparé à une sortie habituelle.
+ * effort et usual : durées estimées de la sortie et d'une sortie habituelle, dans la même unité.
+ */
+export function difficulty(effort, usual) {
+  const r = effort / usual;
+  return r < 0.65 ? 0 : r < 0.9 ? 1 : r < 1.25 ? 2 : r < 1.75 ? 3 : 4;
 }
 
 /** Durée estimée en secondes ; factor = calibrage personnel. */
