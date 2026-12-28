@@ -1,7 +1,7 @@
 // Service worker : l'application s'ouvre même sans réseau (les fonds de carte, eux, demandent une connexion).
-const CACHE = 'vtt-gps-v9';
+const CACHE = 'vtt-gps-v10';
 const SHELL = ['./', 'index.html', 'app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/geo.js', 'js/gpx.js', 'js/db.js', 'js/sync.js', 'js/network.js', 'js/regions.js', 'data/regions.json', 'profiles/mtb.brf', 'profiles/gravel.brf', 'profiles/hiking-mountain.brf',
+  'js/app.js', 'js/geo.js', 'js/gpx.js', 'js/db.js', 'js/sync.js', 'js/network.js', 'js/regions.js', 'js/segments.js', 'data/regions.json', 'profiles/mtb.brf', 'profiles/gravel.brf', 'profiles/hiking-mountain.brf',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css',
   'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 

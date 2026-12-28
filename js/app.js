@@ -1,8 +1,9 @@
 import { TYPES, LEVELS, analyse, difficulty, estimate, fmtDur, hav, cumKm } from './geo.js';
+import { MARKS, slice, climb, kmNear, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
 import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
 import { syncNow } from './sync.js';
-import { buildNetwork, nearest, composeLoops, along } from './network.js';
+import { buildNetwork, nearest, composeLoops, along, markScore } from './network.js';
 import { loadRegions, placeOf } from './regions.js';
 
 const $ = s => document.querySelector(s);
@@ -15,6 +16,7 @@ const NO_FILTER = { type: '', year: '', month: '', country: '', region: '', sect
 
 const S = {
   tracks: [], bikes: [],
+  segs: [], segEdit: null, segList: false, segFit: null,
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
   tab: 'sorties', sel: null, editBike: null, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
@@ -93,6 +95,40 @@ function visible() {
   return list.sort(by[f.sort] || by.date);
 }
 
+/* ---------- Segments appréciés ou mis à part ---------- */
+
+const segsOf = type => S.segs.filter(s => !s.d && (!type || s.type === type));
+const segSig = type => segsOf(type).map(s => s.id + s.mark + s.updatedAt).join('|');
+
+// Segments marqués empruntés par une sortie ou une boucle ; le calcul est gardé tant que rien ne change.
+const marksCache = new WeakMap();
+function marksOf(t) {
+  const sig = t.type + segSig(t.type), c = marksCache.get(t);
+  if (c?.sig === sig) return c.m;
+  const m = measure(t.pts, segsOf(t.type)); marksCache.set(t, { sig, m });
+  return m;
+}
+const marksScore = t => { const m = marksOf(t); return markScore(m.like / t.stats.km, m.avoid / t.stats.km); };
+function marksTags(t) {
+  const m = marksOf(t), tag = (k, km) => km >= 0.1 ? `<span class="tag mark" style="--mc:var(--${k})">${fr(km, 1)} km ${k === 'like' ? 'appréciés' : 'mis à part'}</span>` : '';
+  return tag('like', m.like) + tag('avoid', m.avoid);
+}
+
+async function saveSegs() { await db.setKV('segs', S.segs); scheduleSync(); }
+
+// Choix d'un segment sur une sortie : a et b en km, `next` indique ce que le prochain toucher sur la carte va placer.
+function segTap(p) {
+  const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), k = kmNear(t.pts, c, p, e.next === 'b' ? e.a : 0);
+  if (k.d > 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8) * 40) return toast('Touchez plus près du tracé.');
+  if (e.next === 'a') { e.a = k.km; if (e.b <= e.a) e.b = c[c.length - 1]; e.next = 'b'; }
+  else { if (k.km < e.a) [e.a, e.b] = [k.km, e.a]; else e.b = k.km; e.next = 'a'; }
+  render();
+}
+function segRange() {
+  const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel);
+  return slice(t.pts, cumKm(t.pts), e.a, e.b);
+}
+
 /* ---------- Enregistrement ---------- */
 
 let syncTimer;
@@ -112,7 +148,7 @@ function toast(msg) {
 
 /* ---------- Carte ---------- */
 
-let map, trackLayer, posMarker, hoverMarker, pickMarker;
+let map, trackLayer, segLine, posMarker, hoverMarker, pickMarker;
 const LOOP_COLORS = ['#7b2cbf', '#0077b6', '#c2185b'];
 function initMap() {
   map = L.map('map', { zoomControl: false, renderer: L.canvas({ tolerance: 10 }) }).setView([46.6, 2.4], 6);
@@ -132,6 +168,7 @@ function initMap() {
   trackLayer = L.layerGroup().addTo(map);
   // Dans la rubrique Idées, un clic sur la carte place le point de départ de la boucle à créer.
   map.on('click', e => {
+    if (S.segEdit) return segTap([e.latlng.lat, e.latlng.lng]);
     if (S.sel || !(S.tab === 'idees' || (S.tab === 'carte' && S.idea.start === 'pick'))) return;
     S.pick = [e.latlng.lat, e.latlng.lng]; S.idea.start = 'pick'; showPick();
     if (S.tab === 'carte') toast('Départ placé. Revenez à « Idées » pour lancer la recherche.'); else render();
@@ -140,15 +177,15 @@ function initMap() {
 
 // Quand un parcours est proposé (boucle créée ou sortie trouvée dans Idées), lui seul est tracé : les autres sorties le rendraient illisible.
 function drawTracks(fit) {
-  trackLayer.clearLayers(); hoverMarker = null;
+  trackLayer.clearLayers(); hoverMarker = segLine = null;
   const showLoops = !S.sel && !!S.loops?.length && (S.tab === 'idees' || (S.tab === 'carte' && S.loopMap));
   const selected = S.tracks.filter(t => t.id === S.sel);
-  const list = showLoops ? [] : !S.sel ? visible() : S.tab === 'idees' ? selected : selected.concat(visible().filter(t => t.id !== S.sel));
+  const list = showLoops ? [] : S.segEdit ? selected : S.segList && !S.sel ? [] : !S.sel ? visible() : S.tab === 'idees' ? selected : selected.concat(visible().filter(t => t.id !== S.sel));
   let selLine;
   for (const t of list) {
     const isSel = t.id === S.sel, color = TYPES[t.type].color;
     const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: S.sel && !isSel ? 0.35 : 0.9 });
-    line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
+    if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
     trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: isSel ? 7 : 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
     if (isSel) selLine = line;
@@ -160,10 +197,35 @@ function drawTracks(fit) {
       line.on('click', () => { S.loopSel = i; render(); }); trackLayer.addLayer(line); if (on) line.bringToFront();
       trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: on ? 8 : 6, color: '#fff', weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false }));
     });
+    drawParts(S.loops[S.loopSel]);
     if (fit) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   }
-  if (selLine) { selLine.bringToFront(); if (fit) map.fitBounds(selLine.getBounds(), { padding: [30, 30] }); }
+  if (selLine) selLine.bringToFront();
+  if (S.segEdit) drawSegEdit();
+  else if (S.sel && selected.length) drawParts(selected[0]);
+  else for (const s of S.tab === 'idees' || showLoops ? [] : segsOf(S.segList ? '' : S.f.type)) drawSeg(s.pts, s.mark, s);
+  const target = S.segFit && S.segs.find(s => s.id === S.segFit && !s.d); S.segFit = null;
+  if (target) return map.fitBounds(L.latLngBounds(target.pts.map(p => [p[0], p[1]])), { padding: [30, 30], maxZoom: 16 });
+  if (S.segList && !S.sel) { const all = segsOf(); if (fit && all.length) map.fitBounds(L.latLngBounds(all.flatMap(s => s.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
+  if (selLine) { if (fit) map.fitBounds(selLine.getBounds(), { padding: [30, 30] }); }
   else if (fit && list.length) map.fitBounds(L.latLngBounds(list.flatMap(t => t.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] });
+}
+
+// Un segment marqué : trait coloré bordé de blanc, en pointillés quand il est mis à part.
+function drawSeg(pts, mark, s) {
+  const ll = pts.map(p => [p[0], p[1]]);
+  trackLayer.addLayer(L.polyline(ll, { color: '#fff', weight: 9, opacity: 0.9, interactive: false }));
+  const line = L.polyline(ll, { color: MARKS[mark].color, weight: 5, opacity: 1, dashArray: mark === 'avoid' ? '3 9' : null, interactive: !!s });
+  if (s) line.bindTooltip(`${esc(s.name)} · ${MARKS[mark].label}`, { sticky: true }).on('click', () => { if (S.tracks.some(t => t.id === s.trackId)) openTrack(s.trackId); });
+  trackLayer.addLayer(line);
+}
+const drawParts = t => { for (const p of marksOf(t).parts) drawSeg(p.pts, p.mark); };
+
+// Portion en cours de choix, redessinée pendant le déplacement des curseurs.
+function drawSegEdit() {
+  if (segLine) segLine.remove();
+  const ll = segRange().map(p => [p[0], p[1]]), end = (p, label) => L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8] });
+  segLine = L.layerGroup([L.polyline(ll, { color: '#fff', weight: 12, interactive: false }), L.polyline(ll, { color: '#ffb300', weight: 7, interactive: false }), end(ll[0], 'Début'), end(ll[ll.length - 1], 'Fin')]).addTo(trackLayer);
 }
 
 function showPos() {
@@ -252,7 +314,7 @@ async function shareTrack(t) {
 
 function backup() {
   const s = { ...S.settings, gh: { ...S.settings.gh, token: '' }, orsKey: '' };
-  download(new Blob([JSON.stringify({ app: 'vtt-gps', v: 1, date: new Date().toISOString(), tracks: S.tracks, bikes: S.bikes, settings: s })], { type: 'application/json' }),
+  download(new Blob([JSON.stringify({ app: 'vtt-gps', v: 1, date: new Date().toISOString(), tracks: S.tracks, bikes: S.bikes, segs: S.segs, settings: s })], { type: 'application/json' }),
     `vtt-gps-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`);
 }
 async function restore(file) {
@@ -266,6 +328,7 @@ async function restore(file) {
       else if ((t.updatedAt || 0) > (cur.updatedAt || 0)) { Object.assign(cur, t); await db.putTrack(cur); n++; }
     }
     if (!S.bikes.length && d.bikes?.length) { S.bikes = d.bikes; S.settings.defaults = d.settings?.defaults || {}; await saveBikes(); }
+    if (Array.isArray(d.segs)) { S.segs = mergeSegments(S.segs, d.segs); await saveSegs(); }
     toast(`${n} sortie${n > 1 ? 's' : ''} restaurée${n > 1 ? 's' : ''}.`); render(true);
   } catch (e) { toast('Ce fichier n\'est pas une sauvegarde VTT-GPS.'); }
 }
@@ -276,14 +339,15 @@ async function doSync(silent) {
   S.syncMsg = 'Synchronisation en cours…'; if (!silent) render();
   try {
     const r = await syncNow(g, {
-      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs,
+      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs,
       putTrack: t => db.putTrack(t), delTrack: id => db.delTrack(id),
       setBikes: async (b, at, def) => { S.bikes = b; S.settings.bikesAt = at; S.settings.defaults = def; await db.setKV('bikes', b); },
+      setSegs: async remote => { S.segs = mergeSegments(S.segs, remote); await db.setKV('segs', S.segs); },
     });
     S.tracks = await db.allTracks();
     S.settings.lastSync = Date.now(); await saveSettings();
     S.syncMsg = `Synchronisé : ${r.down} reçue${r.down > 1 ? 's' : ''}, ${r.up} envoyée${r.up > 1 ? 's' : ''}, ${r.del} supprimée${r.del > 1 ? 's' : ''}.`;
-    if (!silent || r.down || r.del) render(!!r.down);
+    if (!silent || r.down || r.del || r.segs) render(!!r.down && !S.segEdit);
   } catch (e) { S.syncMsg = 'Échec : ' + e.message; if (!silent) render(); }
 }
 
@@ -322,7 +386,7 @@ function viewList() {
   const years = [...new Set(S.tracks.map(t => (t.date || '').slice(0, 4)))].filter(Boolean).sort().reverse();
   const same = a => a.map(v => [v, v]);
   const chip = (v, label, color) => `<button class="chip" data-act="ftype" data-v="${v}" aria-pressed="${f.type === v}" style="--tc:${color}">${label}</button>`;
-  return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${S.tracks.length}</span><button class="btn primary" data-act="import">Importer des GPX</button></div>
+  return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${S.tracks.length}</span><button class="btn" data-act="segs">Segments</button><button class="btn primary" data-act="import">Importer des GPX</button></div>
   ${askHtml()}
   <div class="chips">${chip('', 'Toutes', 'var(--muted)')}${Object.entries(TYPES).map(([k, T]) => chip(k, T.label, T.color)).join('')}<button class="chip favchip" data-act="ffav" aria-pressed="${f.fav}">★ Favoris</button></div>
   <div class="filters">
@@ -380,6 +444,52 @@ function bindProfile(t) {
   box.addEventListener('pointermove', move); box.addEventListener('pointerdown', move);
 }
 
+function segRow(s) {
+  const other = s.mark === 'like' ? 'avoid' : 'like';
+  return `<li><div class="card" style="--tc:var(--${s.mark})">
+    <input class="title-input seg-name" type="text" data-sn="${s.id}" id="sn-${s.id}" value="${esc(s.name)}" aria-label="Nom du segment">
+    <span class="sub"><b style="color:var(--${s.mark})">${MARKS[s.mark].label}</b> · ${TYPES[s.type].label} · ${fr(s.km, 1)} km · ${fr(s.dplus)} m D+</span>
+    <span class="foot">
+      <button class="btn" data-act="segshow" data-id="${s.id}">Voir</button>
+      <button class="btn" data-act="segmark" data-id="${s.id}">${other === 'like' ? 'Je l\'apprécie' : 'Mettre à part'}</button>
+      <button class="btn danger" data-act="segdel" data-id="${s.id}">Retirer</button></span></div></li>`;
+}
+
+function viewSegments() {
+  const all = segsOf().sort((a, b) => a.name.localeCompare(b.name, 'fr')), part = (k, title) => { const l = all.filter(s => s.mark === k); return l.length ? `<h2>${title}</h2><ul class="cards">${l.map(segRow).join('')}</ul>` : ''; };
+  return `<button class="back" data-act="segback">‹ Toutes les sorties</button>
+  <div class="ph"><h1>Mes segments</h1></div>
+  <p class="muted small">Les boucles proposées dans « Idées » passent de préférence par les segments appréciés, dans le sens où vous les avez roulés, et contournent autant que possible ceux mis à part.</p>
+  ${all.length ? part('like', 'Appréciés') + part('avoid', 'Mis à part') : '<div class="empty"><p><b>Aucun segment pour l\'instant.</b></p><p class="muted">Ouvrez une sortie, puis touchez « Marquer un segment ».</p></div>'}`;
+}
+
+function segInfo() {
+  const e = S.segEdit, pts = segRange();
+  return `<b>${fr(e.b - e.a, 1)}</b> km · <b>${fr(climb(pts))}</b> m D+ <span class="muted">(du km ${fr(e.a, 1)} au km ${fr(e.b, 1)})</span>`;
+}
+
+function viewSegEdit(t) {
+  const e = S.segEdit, c = cumKm(t.pts), km = c[c.length - 1].toFixed(2);
+  return `<button class="back" data-act="segcancel">‹ Annuler</button>
+  <h1>Marquer un segment</h1>
+  <p class="seg-step" id="seg-step">Touchez sur la carte <b>${e.next === 'a' ? 'le début' : 'la fin'}</b> du segment.</p>
+  ${profileSvg(t)}
+  <div class="seg-range"><label for="se-a">Début</label><input type="range" id="se-a" data-se="a" min="0" max="${km}" step="0.02" value="${e.a}"></div>
+  <div class="seg-range"><label for="se-b">Fin</label><input type="range" id="se-b" data-se="b" min="0" max="${km}" step="0.02" value="${e.b}"></div>
+  <p class="nums" id="seg-info">${segInfo()}</p>
+  <div class="field"><label for="se-name">Nom (facultatif)</label><input type="text" id="se-name" data-se="name" value="${esc(e.name)}" placeholder="Ex. : descente du vallon"></div>
+  <div class="grid2"><button class="btn block mark-like" data-act="segsave" data-v="like">J'apprécie</button><button class="btn block mark-avoid" data-act="segsave" data-v="avoid">Mettre à part</button></div>`;
+}
+
+// Surligne sur le profil la portion en cours de choix.
+function segBand(t) {
+  const svg = $('#profile svg'); if (!svg) return;
+  const c = cumKm(t.pts), km = c[c.length - 1], x = d => 38 + d / km * (600 - 38 - 8), e = S.segEdit;
+  let r = svg.querySelector('#band');
+  if (!r) { r = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); r.id = 'band'; r.setAttribute('y', 16); r.setAttribute('height', 112); r.setAttribute('fill', '#ffb300'); r.setAttribute('opacity', '.4'); svg.prepend(r); }
+  r.setAttribute('x', x(e.a)); r.setAttribute('width', Math.max(2, x(e.b) - x(e.a)));
+}
+
 function viewDetail(t) {
   const st = t.stats, T = TYPES[t.type], p0 = t.pts[0], ll = `${p0[0]},${p0[1]}`;
   const sectors = [...new Set(S.tracks.map(x => x.sector))];
@@ -398,6 +508,9 @@ function viewDetail(t) {
   ${profileSvg(t)}
   <h2>Difficulté ressentie</h2>
   <div class="box">${t.status === 'afaire' ? '' : feelHtml(t)}<p class="muted small">${t.status === 'afaire' ? 'Vous pourrez la noter quand la sortie sera « Déjà faite ». ' : t.diff != null ? 'Touchez de nouveau votre choix pour l\'effacer. ' : ''}Difficulté calculée : ${LEVELS[calcLevel(t.type, st)].label.toLowerCase()}, d'après la distance, le dénivelé, votre rythme et vos sorties habituelles.</p></div>
+  <h2>Segments</h2>
+  ${marksOf(t).segs.length ? `<ul class="cards" style="margin-bottom:8px">${marksOf(t).segs.map(segRow).join('')}</ul>` : ''}
+  <button class="btn" data-act="segnew">Marquer un segment</button>
   <h2>Envoyer vers le GPS</h2>
   <div class="row"><button class="btn primary" data-act="share">Envoyer vers Garmin / partager</button><button class="btn" data-act="dl">Télécharger le .GPX</button></div>
   <h2>Point de départ</h2>
@@ -454,7 +567,7 @@ function favsForLoops() {
   const km = i.start === 'pos' ? 15 : +(i.around === 'x' ? i.aroundKm : i.around);
   return { km, list: favIdeas(rankIdeas(S.tracks.filter(t => t.type === (i.type || 'vtt') && fromMe(t) <= km))) };
 }
-const ideaCards = res => `<ul class="cards">${res.map(r => cardHtml(r.t, `<span class="tag">${r.why}</span>`)).join('')}</ul>`;
+const ideaCards = res => `<ul class="cards">${res.map(r => cardHtml(r.t, `<span class="tag">${r.why}</span>${marksTags(r.t)}`)).join('')}</ul>`;
 function loopFavsHtml() {
   const f = S.loopFavs; if (!f) return '';
   return `<h2>Vos favoris au départ de votre position</h2>${f.list.length ? ideaCards(f.list)
@@ -466,9 +579,10 @@ function findIdeas() {
   if (i.near && !S.pos) { toast('Touchez d\'abord le bouton de localisation sur la carte.'); locate(); }
   let list = S.tracks.filter(t => !i.type || t.type === i.type);
   if (i.near && S.pos) list = list.filter(t => fromMe(t) <= +i.radius);
-  const ranked = rankIdeas(list);
+  const ranked = rankIdeas(list), liking = new Map(ranked.map(r => [r, r.s + marksScore(r.t) * 0.3]));
   S.ideaFavs = favIdeas(ranked);
-  S.ideaRes = ranked.filter(r => !S.ideaFavs.includes(r)).slice(0, 5);
+  // Léger avantage aux sorties qui passent par des segments appréciés plutôt que mis à part.
+  S.ideaRes = ranked.filter(r => !S.ideaFavs.includes(r)).sort((a, b) => liking.get(a) - liking.get(b)).slice(0, 5);
   render();
 }
 
@@ -537,9 +651,10 @@ async function valhalla(path, body) {
   return r.json();
 }
 
-async function routeThrough(type, pts) {
+async function routeThrough(type, pts, avoid) {
   const [costing, costing_options] = COSTING[type];
   const j = await valhalla('/route', { costing, costing_options, units: 'kilometers', directions_type: 'none',
+    ...(avoid.length ? { exclude_locations: avoidPoints(avoid, 40).map(p => ({ lat: p[0], lon: p[1] })) } : {}),
     locations: pts.map((p, i) => ({ lat: p[0], lon: p[1], type: i === 0 || i === pts.length - 1 ? 'break' : 'through', minimum_reachability: 50 })) });
   return j.trip.legs.flatMap(l => decode6(l.shape));
 }
@@ -557,8 +672,10 @@ async function brProfile(type, force) {
   if (j.error || !j.profileid) { const e = new Error('profil'); e.status = 400; e.detail = j.error; throw e; }
   return (brIds[type] = j.profileid);
 }
-async function brRoute(type, pts) {
-  const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson`);
+// Les segments mis à part deviennent des zones « coûteuses » de 20 m de rayon : le calcul les contourne, sans jamais rester bloqué.
+async function brRoute(type, pts, avoid) {
+  const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,40`).join('|');
+  const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson${nogos ? '&nogos=' + nogos : ''}`);
   let r = await ask(await brProfile(type));
   if (!r.ok && !BR_PROFILE[type].builtin) {
     const txt = await r.clone().text();
@@ -571,15 +688,30 @@ async function brRoute(type, pts) {
 // Une boucle = le départ et trois points répartis sur un cercle ; le rayon est ajusté pour approcher la durée ou la distance voulue.
 async function makeLoop(type, start, goal, bearing, clockwise, engine, net) {
   let radius = goal.km * 1000 / (2 * Math.PI * 1.4), best = null, bestGap = Infinity;
+  const reach = s => Math.min(...s.pts.map(p => hav(start, p))) / 1000;
+  const avoid = segsOf(type).filter(s => s.mark === 'avoid' && reach(s) < goal.km / 2);
+  let liked = net ? segsOf(type).filter(s => s.mark === 'like' && reach(s) < goal.km / 2.5) : [];
   for (let pass = 0; pass < (goal.hours ? 3 : 2); pass++) {
     const center = dest(start, bearing, radius);
-    let knownParts = 0, way = [1, 2, 3].map(k => dest(center, bearing + 180 + (clockwise ? 90 : -90) * k, radius));
+    // Les segments appréciés proches du cercle (deux au plus) remplacent le point de passage voisin ; on tourne dans le sens qui les enchaîne le mieux.
+    // Ceux retenus au premier passage le restent quand le rayon est ajusté.
+    const around = cw => {
+      const w = [1, 2, 3].map(k => dest(center, bearing + 180 + (cw ? 90 : -90) * k, radius)), used = {}, kept = [];
+      const near = liked.map(s => { const mid = s.pts[s.pts.length >> 1], d = w.map(p => hav(p, mid)), k = d.indexOf(Math.min(...d)); return { s, k, d: d[k] }; }).filter(x => pass || x.d < radius * 1.3).sort((a, b) => a.d - b.d);
+      for (const x of near) if (!used[x.k] && Object.keys(used).length < 2) { used[x.k] = viaPoints(x.s, goal.km / 4); kept.push(x.s); }
+      const stops = w.map((p, k) => used[k] || [p]), all = [start, ...stops.flat(), start];
+      return { stops, kept, len: all.reduce((n, p, k) => n + (k ? hav(all[k - 1], p) : 0), 0) };
+    };
+    const one = around(clockwise), two = around(!clockwise), turn = two.len < one.len * 0.98 ? two : one, stops = turn.stops;
+    liked = turn.kept;
+    let knownParts = 0, way = stops.flat();
     if (net) {
       // Mélange : un point de passage proche d'un sentier connu est remplacé par un tronçon d'environ 1,5 km de ce sentier.
       let last = start; const mixed = [];
-      for (const w of way) {
-        const near = nearest(net, w);
-        if (near.dist > Math.max(600, radius * 0.4)) { mixed.push(w); last = w; continue; }
+      for (const stop of stops) {
+        if (stop.length > 1) { mixed.push(...stop); last = stop[stop.length - 1]; knownParts++; continue; }
+        const w = stop[0], near = nearest(net, w, true);
+        if (near.node < 0 || near.dist > Math.max(600, radius * 0.4)) { mixed.push(w); last = w; continue; }
         const a = [net.lat[near.node], net.lon[near.node]], n2 = along(net, near.node, 1500), b = [net.lat[n2], net.lon[n2]];
         if (hav(last, a) <= hav(last, b)) mixed.push(a, b); else mixed.push(b, a);
         last = mixed[mixed.length - 1]; knownParts++;
@@ -587,7 +719,7 @@ async function makeLoop(type, start, goal, bearing, clockwise, engine, net) {
       way = mixed;
     }
     let coords;
-    try { coords = engine === 'valhalla' ? await withHeights(await routeThrough(type, [start, ...way, start])) : await brRoute(type, [start, ...way, start]); }
+    try { coords = engine === 'valhalla' ? await withHeights(await routeThrough(type, [start, ...way, start], avoid)) : await brRoute(type, [start, ...way, start], avoid); }
     catch (e) { if (best) break; throw e; }          // l'ajustement a échoué : la boucle précédente reste valable
     const loop = { type, knownParts, ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
     const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1);
@@ -607,15 +739,15 @@ async function withHeights(coords) {
 // Réseau des sentiers connus, reconstruit seulement quand les sorties de la pratique changent.
 let netCache = { sig: '', net: null };
 function knownNetwork(type) {
-  const ts = S.tracks.filter(t => t.type === type), sig = type + ':' + ts.map(t => t.id + '@' + t.pts.length).join('|');
-  if (netCache.sig !== sig) netCache = { sig, net: buildNetwork(ts) };
+  const ts = S.tracks.filter(t => t.type === type), sig = type + ':' + ts.map(t => t.id + '@' + t.pts.length).join('|') + segSig(type);
+  if (netCache.sig !== sig) netCache = { sig, net: buildNetwork(ts, segsOf(type)) };
   return netCache.net;
 }
 
 // Boucles sur sentiers connus, les plus proches de l'objectif d'abord. En durée, une seconde recherche corrige la distance si le relief l'exige.
 function composeFor(net, node, type, goal) {
   const compose = km => composeLoops(net, node, km * 1000).map(f => ({ type, known: true, overlap: f.overlap, ...analyse(f.coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2], t: null }))) }));
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + l.overlap * 1.5;
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + l.overlap * 1.5 + marksScore(l);
   const loops = compose(goal.km).sort((a, b) => score(a) - score(b));
   if (goal.hours && loops.length) {
     const r = goal.ratio(loops[0].stats);
@@ -632,7 +764,7 @@ function genKnownLoops(type, start, goal, dp, fail) {
   if (near.dist > 400) return false;
   const loops = composeFor(net, near.node, type, goal);
   if (!loops.length) return fail('Vos tracés ne permettent pas de boucle de cette longueur depuis ce point. Essayez une sortie plus courte ou un autre départ.');
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + l.overlap * 1.5 + (dp ? Math.abs((l.stats.dplus || 0) - dp) / dp : 0);
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + l.overlap * 1.5 + marksScore(l) + (dp ? Math.abs((l.stats.dplus || 0) - dp) / dp : 0);
   presentLoops(distinct(loops.sort((a, b) => score(a) - score(b))).slice(0, 3), goal);
   return true;
 }
@@ -732,7 +864,10 @@ async function genLoops() {
     if (genKnownLoops(type, start, goal, goal.hours ? 0 : +i.dp || 0, fail) !== false) return;
     S.loopNote = `Aucune de vos sorties ${TYPES[type].label} ne passe près de ce point : boucles calculées sur de nouveaux sentiers.`;
   } else S.loopNote = '';
-  const base = Math.random() * 360, ok = []; let lastErr = null, engine = 'brouter';
+  // Première boucle orientée vers un segment apprécié s'il y en a un à portée, les deux autres dans d'autres directions.
+  const targets = i.net === 'mix' ? segsOf(type).filter(s => s.mark === 'like' && hav(start, s.pts[0]) / 1000 < goal.km / 3) : [];
+  const aim = targets.length && targets[Math.floor(Math.random() * targets.length)].pts[0];
+  const base = aim ? Math.atan2((aim[1] - start[1]) * Math.cos(start[0] * Math.PI / 180), aim[0] - start[0]) * 180 / Math.PI : Math.random() * 360, ok = []; let lastErr = null, engine = 'brouter';
   for (let n = 0; n < 3; n++) {
     progress(n / 3, `Boucle ${n + 1} sur 3 : recherche de sentiers pour environ ${goal.hours ? fmtDur(goal.hours * 3600) : fr(goal.km) + ' km'}…`, (n + 1) / 3);
     try { ok.push(await makeLoop(type, start, goal, base + n * 120, n % 2 === 0, engine, mixNet)); }
@@ -749,7 +884,7 @@ async function genLoops() {
       : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.' + (e.detail ? ' (Réponse du service : ' + String(e.detail).trim().slice(0, 160) + ')' : '')
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
   }
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + marksScore(l) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
   presentLoops(distinct(ok.sort((a, b) => score(a) - score(b))).slice(0, 3), goal);
 }
 
@@ -780,7 +915,7 @@ function loopsHtml() {
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
       <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>
-      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}
+      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${marksTags(l)}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
     <p class="muted small" style="margin-top:8px">Durées sans les pauses, estimées d'après la distance, le dénivelé et votre rythme habituel en ${TYPES[S.loops[0].type].label}.</p>
@@ -849,21 +984,22 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.9 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.10 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
   const t = S.sel && S.tracks.find(x => x.id === S.sel);
   if (S.sel && !t) S.sel = null;
+  if (!t) S.segEdit = null;
   document.body.dataset.tab = S.tab; document.body.classList.toggle('detail', !!t);
   for (const b of document.querySelectorAll('#tabs button')) b.setAttribute('aria-current', String(!t && b.dataset.tab === S.tab));
   const panel = $('#panel');
-  panel.innerHTML = t ? viewDetail(t) : S.tab === 'idees' ? viewIdeas() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : viewList();
+  panel.innerHTML = t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.segList ? viewSegments() : viewList();
   if (fit) panel.scrollTop = 0;
-  setTimeout(() => { map.invalidateSize(); drawTracks(fit); if (t) bindProfile(t); }, 0);
+  setTimeout(() => { map.invalidateSize(); drawTracks(fit); if (t) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
 }
 
-function openTrack(id) { S.sel = id; render(true); }
+function openTrack(id) { S.sel = id; S.segEdit = null; render(true); }
 
 /* ---------- Événements ---------- */
 
@@ -889,6 +1025,27 @@ const ACTIONS = {
     if (!confirm(`Supprimer « ${t.name} » ? Cette suppression est définitive.`)) return;
     S.tracks = S.tracks.filter(x => x !== t); S.settings.tombs[t.id] = Date.now();
     await db.delTrack(t.id); await saveSettings(); scheduleSync(); S.sel = null; render(true);
+  },
+  segs: () => { S.segList = true; render(true); },
+  segback: () => { S.segList = false; render(true); },
+  segnew: () => { const c = cumKm(S.tracks.find(t => t.id === S.sel).pts); S.segEdit = { a: 0, b: c[c.length - 1], next: 'a', name: '' }; render(true); },
+  segcancel: () => { S.segEdit = null; render(true); },
+  segsave: async el => {
+    const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), pts = segRange(), now = Date.now();
+    if (e.b - e.a < 0.05) return toast('Ce segment est trop court : écartez le début et la fin.');
+    const s = { id: uid(), name: e.name.trim() || `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, mark: el.dataset.v, type: t.type, trackId: t.id, pts, km: +(e.b - e.a).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
+    S.segs.push(s); S.segEdit = null; await saveSegs(); toast(s.mark === 'like' ? 'Segment ajouté aux appréciés.' : 'Segment mis à part.'); render(true);
+  },
+  segshow: el => {
+    const s = S.segs.find(x => x.id === el.dataset.id); S.segFit = s.id;
+    if (S.sel) { render(); $('#panel').scrollTop = 0; return; }
+    if (S.tracks.some(t => t.id === s.trackId)) openTrack(s.trackId); else { S.segList = false; S.tab = 'carte'; render(); }
+  },
+  segmark: async el => { const s = S.segs.find(x => x.id === el.dataset.id); s.mark = s.mark === 'like' ? 'avoid' : 'like'; s.updatedAt = Date.now(); await saveSegs(); render(); },
+  segdel: async el => {
+    const k = S.segs.findIndex(x => x.id === el.dataset.id);
+    if (!confirm(`Retirer le segment « ${S.segs[k].name} » ? La sortie n'est pas modifiée.`)) return;
+    S.segs[k] = { id: S.segs[k].id, d: 1, updatedAt: Date.now() }; await saveSegs(); render();
   },
   idea: findIdeas,
   loops: () => { S.loopFavs = favsForLoops(); return genLoops(); },
@@ -938,10 +1095,19 @@ document.addEventListener('click', e => {
   if (tab) {
     // Carte ouverte depuis Idées : on y retrouve les boucles proposées. Depuis une autre rubrique : toutes les sorties.
     if (S.tab !== 'carte') S.loopMap = S.tab === 'idees';
-    S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; return render(true);
+    S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; S.segList = false; return render(true);
   }
   const el = e.target.closest('[data-act]');
   if (el && ACTIONS[el.dataset.act]) ACTIONS[el.dataset.act](el);
+});
+
+// Curseurs et nom du segment en cours de choix : la carte et le profil suivent sans tout redessiner.
+document.addEventListener('input', ev => {
+  const k = ev.target.dataset.se, e = S.segEdit; if (!k || !e) return;
+  if (k === 'name') { e.name = ev.target.value; return; }
+  e[k] = +ev.target.value;
+  if (e.b < e.a) { const o = k === 'a' ? 'b' : 'a'; e[o] = e[k]; $('#se-' + o).value = e[k]; }
+  $('#seg-info').innerHTML = segInfo(); segBand(S.tracks.find(t => t.id === S.sel)); drawSegEdit();
 });
 
 document.addEventListener('change', async e => {
@@ -961,6 +1127,7 @@ document.addEventListener('change', async e => {
     t[d.d] = v;
     if (d.d === 'type') { t.typeSure = true; t.bikeId = TYPES[v].bike ? (S.settings.defaults[v] || null) : null; }
     await saveTrack(t);
+    if (d.d === 'type') { const own = segsOf().filter(s => s.trackId === t.id); for (const s of own) { s.type = v; s.updatedAt = Date.now(); } if (own.length) await saveSegs(); }
     if (d.d !== 'notes' && d.d !== 'name') render(); else drawTracks();
   }
 });
@@ -978,6 +1145,7 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
   try {
     S.tracks = await db.allTracks();
     S.bikes = (await db.getKV('bikes')) || [];
+    S.segs = (await db.getKV('segs')) || [];
     const s = await db.getKV('settings'); if (s) S.settings = { ...S.settings, ...s, gh: { ...S.settings.gh, ...(s.gh || {}) } };
   } catch (e) { toast('Le stockage local est indisponible (navigation privée ?). Vos sorties ne seront pas conservées.'); }
   initMap(); render(true);

@@ -8,6 +8,8 @@
   --accent: #0f6b5c;
   --accent-ink: #ffffff;
   --danger: #b3261e;
+  --like: #0a7d40;
+  --avoid: #4a4a4a;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --num: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", var(--font);
   color-scheme: light;
@@ -15,7 +17,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0f1614; --surface: #18221f; --ink: #e8efec; --muted: #9aaaa4; --line: #2b3935;
-    --accent: #3fb59f; --accent-ink: #06231d; --danger: #ff8a80;
+    --accent: #3fb59f; --accent-ink: #06231d; --danger: #ff8a80; --like: #4fd18b; --avoid: #b9c2be;
     color-scheme: dark;
   }
 }
@@ -121,6 +123,16 @@ body.dragging #drop { display: grid; }
   background-image: linear-gradient(90deg, #ffffff00 0%, #ffffff55 50%, #ffffff00 100%); background-size: 120px 100%; background-repeat: no-repeat; animation: prog-shine 1.4s linear infinite; }
 @keyframes prog-shine { from { background-position: -120px 0; } to { background-position: 430px 0; } }
 @media (prefers-reduced-motion: reduce) { .prog > div { animation: none; transition: none; } }
+
+.tag.mark { border-color: var(--mc); color: var(--mc); }
+.btn.mark-like { background: #0a7d40; border-color: #0a7d40; color: #fff; }
+.btn.mark-avoid { background: #3a3a3a; border-color: #3a3a3a; color: #fff; }
+.card .seg-name { font-size: 16px; border-color: transparent; background: transparent; padding: 2px 6px; min-height: 30px; text-overflow: ellipsis; }
+.card .seg-name:hover, .card .seg-name:focus { border-color: var(--line); }
+.seg-range { display: flex; align-items: center; gap: 10px; }
+.seg-range label { flex: 0 0 42px; margin: 0; font-size: 13px; }
+.seg-step { margin: 6px 0; }
+input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--accent); }
 
 /* Favoris et difficulté ressentie */
 .starred { position: relative; }

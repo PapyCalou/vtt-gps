@@ -1,5 +1,7 @@
 // Synchronisation de la bibliothèque avec un dépôt GitHub privé.
-// Contenu du dépôt : index.json (sommaire, vélos) et traces/<id>.json (une sortie par fichier).
+// Contenu du dépôt : index.json (sommaire, vélos), traces/<id>.json (une sortie par fichier) et segments.json (segments appréciés ou mis à part).
+
+import { mergeSegments } from './segments.js';
 
 const API = 'https://api.github.com';
 
@@ -44,13 +46,13 @@ async function put(cfg, path, obj, sha, message) {
 }
 
 /**
- * L = { tracks, bikes, bikesAt, defaults, tombs, putTrack(t), delTrack(id), setBikes(bikes, at, defaults) }
- * Renvoie { down, up, del }.
+ * L = { tracks, bikes, bikesAt, defaults, tombs, segs, putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs) }
+ * Renvoie { down, up, del, segs } (segs : des segments ont été reçus).
  */
 export async function syncNow(cfg, L) {
   const file = await gh(cfg, 'GET', 'index.json');
   const idx = file ? JSON.parse(b64d(file.content)) : { v: 1, tracks: {}, bikes: [], bikesAt: 0, defaults: {} };
-  const out = { down: 0, up: 0, del: 0 }; let dirty = !file;
+  const out = { down: 0, up: 0, del: 0, segs: false }; let dirty = !file;
   const local = new Map(L.tracks.map(t => [t.id, t]));
 
   // 1. Ce qui est plus récent sur GitHub descend sur l'appareil.
@@ -84,5 +86,11 @@ export async function syncNow(cfg, L) {
   else if ((L.bikesAt || 0) > (idx.bikesAt || 0)) { idx.bikes = L.bikes; idx.bikesAt = L.bikesAt; idx.defaults = L.defaults; dirty = true; }
 
   if (dirty) await put(cfg, 'index.json', idx, file && file.sha, 'Mise à jour de la bibliothèque');
+
+  // 5. Segments : fusionnés un par un, la version la plus récente de chacun l'emporte.
+  const sf = await gh(cfg, 'GET', 'segments.json'), remote = sf ? JSON.parse(b64d(sf.content)).segs || [] : [];
+  const merged = mergeSegments(remote, L.segs), stamp = list => list.map(s => s.id + s.updatedAt).sort().join();
+  if (stamp(merged) !== stamp(L.segs)) { await L.setSegs(remote); out.segs = true; }
+  if (stamp(merged) !== stamp(remote)) await put(cfg, 'segments.json', { v: 1, segs: merged }, sf && sf.sha, 'Segments appréciés et mis à part');
   return out;
 }
