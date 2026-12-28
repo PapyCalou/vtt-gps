@@ -121,3 +121,19 @@ body.dragging #drop { display: grid; }
   background-image: linear-gradient(90deg, #ffffff00 0%, #ffffff55 50%, #ffffff00 100%); background-size: 120px 100%; background-repeat: no-repeat; animation: prog-shine 1.4s linear infinite; }
 @keyframes prog-shine { from { background-position: -120px 0; } to { background-position: 430px 0; } }
 @media (prefers-reduced-motion: reduce) { .prog > div { animation: none; transition: none; } }
+
+/* Favoris et difficulté ressentie */
+.starred { position: relative; }
+.starred .ttl { padding-right: 36px; }
+.star { background: none; border: 0; padding: 0; width: 44px; height: 44px; font-size: 24px; line-height: 1; color: var(--muted); flex: none; }
+.star[aria-pressed="true"] { color: #e0a100; }
+.starred .star { position: absolute; top: 0; right: 0; }
+.titlerow { display: flex; align-items: center; gap: 4px; }
+.titlerow .title-input { flex: 1; min-width: 0; }
+.favchip::before { display: none; }
+.feel { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-bottom: 8px; }
+.feel button { border: 1px solid var(--line); border-top: 4px solid var(--lc); background: var(--surface); border-radius: 8px; min-height: 48px; padding: 4px 1px; font-size: 12px; font-weight: 600; line-height: 1.2; }
+.feel button[aria-pressed="true"] { background: var(--lc); border-color: var(--lc); color: #fff; box-shadow: 0 0 0 2px var(--ink); }
+.ask { border-color: var(--accent); }
+.askfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.link { background: none; border: 0; padding: 8px 0; color: var(--accent); font-weight: 600; font-size: 13px; }
