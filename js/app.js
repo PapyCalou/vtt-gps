@@ -179,16 +179,16 @@ function initMap() {
   });
 }
 
-// Quand un parcours est proposé (boucle créée ou sortie trouvée dans Idées), lui seul est tracé : les autres sorties le rendraient illisible.
+// Quand une sortie est choisie ou qu'un parcours est proposé dans Idées, lui seul est tracé : les autres sorties le rendraient illisible.
 function drawTracks(fit) {
   trackLayer.clearLayers(); hoverMarker = segLine = null;
   const showLoops = !S.sel && !!S.loops?.length && (S.tab === 'idees' || (S.tab === 'carte' && S.loopMap));
   const selected = S.tracks.filter(t => t.id === S.sel);
-  const list = showLoops ? [] : S.segEdit ? selected : S.segList && !S.sel ? [] : !S.sel ? visible() : S.tab === 'idees' ? selected : selected.concat(visible().filter(t => t.id !== S.sel));
+  const list = S.sel ? selected : showLoops || S.segList ? [] : visible();
   let selLine;
   for (const t of list) {
     const isSel = t.id === S.sel, color = TYPES[t.type].color;
-    const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: S.sel && !isSel ? 0.35 : 0.9 });
+    const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: 0.9 });
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
     trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: isSel ? 7 : 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
