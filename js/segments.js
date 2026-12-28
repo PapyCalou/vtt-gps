@@ -1,16 +1,34 @@
-// Segments appréciés (« like ») ou mis à part (« avoid ») : portions de sorties, conservées avec leur propre tracé.
-// { id, name, mark, type, trackId, pts: [[lat, lon, ele]], km, dplus, createdAt, updatedAt } ; un segment retiré devient { id, d: 1, updatedAt }.
+// Segments : portions de sorties, conservées avec leur propre tracé, avec un avis pour chaque sens de passage.
+// { id, name, fwd, back, mark, type, trackId, pts: [[lat, lon, ele]], km, dplus, createdAt, updatedAt } ; un segment retiré devient { id, d: 1, updatedAt }.
+// fwd : avis dans le sens de la sortie, back : en sens inverse ; « like » (apprécié), « avoid » (à ne pas prendre) ou '' (sans avis).
+// mark résume les deux. Les segments de la version 3.10 n'ont que lui : apprécié valait dans le sens roulé, mis à part dans les deux.
 
 import { hav, cumKm } from './geo.js';
 
 export const MARKS = {
-  like:  { label: 'Apprécié',   color: '#0b9e4f' },
-  avoid: { label: 'Mis à part', color: '#2b2b2b' },
+  like:  { label: 'Apprécié',          color: '#0b9e4f' },
+  avoid: { label: 'À ne pas prendre', color: '#2b2b2b' },
 };
 
 const KY = 110540, NEAR = 25;                 // à moins de 25 m, deux passages sont le même chemin
 const CLAT = 0.00025, CLON = 0.00035;         // mailles d'environ 28 m
 const kxAt = lat => 111320 * Math.cos(lat * Math.PI / 180);
+
+/** Avis sur un segment dans le sens de la sortie, ou en sens inverse. */
+export const markOf = (s, back) => (s.fwd === undefined ? (s.mark === 'like' && back ? '' : s.mark) : back ? s.back : s.fwd) || '';
+
+/** Avis résumé : apprécié dès qu'un sens l'est. */
+export const mainMark = s => { const m = [markOf(s, false), markOf(s, true)]; return m.includes('like') ? 'like' : m.includes('avoid') ? 'avoid' : ''; };
+
+/** Les deux sens d'un tracé, la descente d'abord ; sur un tracé presque plat, on parle du sens de la sortie. */
+export function waysOf(pts) {
+  const c = cumKm(pts), rise = pts[pts.length - 1][2] - pts[0][2];
+  if (Math.abs(rise) < Math.max(10, c[c.length - 1] * 15)) return [{ back: false, label: 'Dans le sens de la sortie' }, { back: true, label: 'En sens inverse' }];
+  return [{ back: rise > 0, label: 'En descendant' }, { back: rise < 0, label: 'En montant' }];
+}
+
+/** Tracé d'un segment dans le sens demandé. */
+export const oriented = (s, back) => (back ? { ...s, pts: [...s.pts].reverse() } : s);
 
 /** Point situé à `km` le long d'une trace (c = distances cumulées). */
 export function pointAt(pts, c, km) {
@@ -76,30 +94,34 @@ export function indexSegments(segs) {
 }
 
 /**
- * Segments présents au point (lat, lon). Un segment apprécié ne compte que dans le sens où il a été roulé
- * (une belle descente n'est pas une belle montée) ; un segment mis à part compte dans les deux sens.
+ * Segments présents au point (lat, lon) pour un déplacement de direction (dx, dy), avec l'avis donné dans ce sens.
+ * Le passage le plus proche décide du sens : dans une épingle, les deux branches vont en sens opposés.
  */
 export function segmentsAt(cells, lat, lon, dx, dy) {
-  const found = new Set(); if (!cells.size) return found;
+  const near = new Map(); if (!cells.size) return near;
   const gy = Math.floor(lat / CLAT), gx = Math.floor(lon / CLON), kx = kxAt(lat);
   for (let y = gy - 1; y <= gy + 1; y++) for (let x = gx - 1; x <= gx + 1; x++) for (const c of cells.get(y + ',' + x) || []) {
-    if (found.has(c.s) || Math.hypot((c.lat - lat) * KY, (c.lon - lon) * kx) > NEAR) continue;
-    const dot = c.dx * dx + c.dy * dy;
-    if (c.s.mark === 'like' ? dot > 0.3 : Math.abs(dot) > 0.3) found.add(c.s);   // un chemin qui ne fait que croiser le segment n'en fait pas partie
+    const d = Math.hypot((c.lat - lat) * KY, (c.lon - lon) * kx), dot = c.dx * dx + c.dy * dy;
+    if (d > NEAR || Math.abs(dot) < 0.3 || near.get(c.s)?.d <= d) continue;   // un chemin qui ne fait que croiser le segment n'en fait pas partie
+    near.set(c.s, { d, back: dot < 0 });
   }
-  return found;
+  return new Map([...near].map(([s, n]) => [s, markOf(s, n.back)]));
 }
 
 /**
- * Ce qu'un tracé emprunte comme segments marqués : kilomètres appréciés, kilomètres mis à part,
- * segments parcourus au moins à moitié, et portions à surligner.
+ * Ce qu'un tracé emprunte comme segments marqués : kilomètres appréciés, kilomètres à ne pas prendre dans ce sens (`bad` les détaille
+ * par segment), segments parcourus au moins à moitié quel que soit le sens, et portions à surligner.
  */
 export function measure(pts, segs) {
-  const cells = indexSegments(segs), m = { like: 0, avoid: 0, segs: [], parts: [] }, per = new Map(); let cur = null;
+  const cells = indexSegments(segs), m = { like: 0, avoid: 0, segs: [], parts: [], bad: new Map() }, per = new Map(); let cur = null;
   if (!cells.size) return m;
   for (const r of resample(pts, 20)) {
     const at = segmentsAt(cells, r[0], r[1], r[2], r[3]); let mark = null;
-    for (const s of at) { per.set(s, (per.get(s) || 0) + r[4]); if (mark !== 'avoid') mark = s.mark; }
+    for (const [s, k] of at) {
+      per.set(s, (per.get(s) || 0) + r[4]);
+      if (k === 'avoid') m.bad.set(s, (m.bad.get(s) || 0) + r[4] / 1000);
+      if (k && mark !== 'avoid') mark = k;
+    }
     if (mark) m[mark] += r[4] / 1000;
     if (mark && cur?.mark === mark) cur.pts.push([r[0], r[1]]);
     else { cur = mark ? { mark, pts: [[r[0], r[1]]] } : null; if (cur) m.parts.push(cur); }
@@ -116,7 +138,7 @@ export function mergeSegments(a, b) {
   return [...out.values()];
 }
 
-/** Points de passage (dans le sens roulé) qui font suivre un segment à un calculateur d'itinéraires, sur `maxKm` au plus. */
+/** Points de passage, du début à la fin, qui font suivre un segment à un calculateur d'itinéraires, sur `maxKm` au plus. */
 export function viaPoints(s, maxKm) {
   const c = cumKm(s.pts), km = Math.min(c[c.length - 1], maxKm), n = Math.max(1, Math.min(6, Math.round(km / 0.6)));
   return Array.from({ length: n + 1 }, (_, k) => pointAt(s.pts, c, km * k / n).slice(0, 2));
