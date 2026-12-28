@@ -16,8 +16,10 @@ function b64d(b64) {
   return new TextDecoder().decode(b);
 }
 
-async function gh(cfg, method, path, body) {
-  const r = await fetch(`${API}/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path}`, {
+const gh = (cfg, method, path, body) => api(cfg, method, '/contents/' + path, body);
+
+async function api(cfg, method, path, body) {
+  const r = await fetch(`${API}/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}${path}`, {
     method, cache: 'no-store',
     headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
     body: body ? JSON.stringify(body) : undefined,
@@ -42,6 +44,27 @@ async function put(cfg, path, obj, sha, message) {
     const cur = await gh(cfg, 'GET', path);          // le fichier a changé ailleurs : reprendre sa version
     if (cur) body.sha = cur.sha; else delete body.sha;
     return (await gh(cfg, 'PUT', path, body)).content.sha;
+  }
+}
+
+// Empreinte que Git donne à un fichier : elle permet de tenir le sommaire sans relire chaque fichier envoyé.
+async function blobSha(str) {
+  const body = new TextEncoder().encode(str), head = new TextEncoder().encode(`blob ${body.length}\0`), all = new Uint8Array(head.length + body.length);
+  all.set(head); all.set(body, head.length);
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Envoi de nombreux fichiers en une seule fois : GitHub refuse plus de 80 envois séparés par minute.
+async function putMany(cfg, files, message) {
+  const branch = (await api(cfg, 'GET', '')).default_branch, ref = `/git/refs/heads/${branch}`;
+  const tree = files.map(f => ({ path: f.path, mode: '100644', type: 'blob', content: f.content }));
+  for (let tries = 0; ; tries++) {
+    const parent = (await api(cfg, 'GET', `/git/ref/heads/${branch}`)).object.sha;
+    const base = (await api(cfg, 'GET', `/git/commits/${parent}`)).tree.sha;
+    const next = await api(cfg, 'POST', '/git/trees', { base_tree: base, tree });
+    const commit = await api(cfg, 'POST', '/git/commits', { message, tree: next.sha, parents: [parent] });
+    try { return await api(cfg, 'PATCH', ref, { sha: commit.sha, force: false }); }
+    catch (e) { if ((e.status !== 409 && e.status !== 422) || tries >= 2) throw e; }   // le dépôt a avancé entre-temps : recommencer
   }
 }
 
@@ -74,12 +97,18 @@ export async function syncNow(cfg, L) {
     }
   }
   // 3. Ce qui est plus récent sur l'appareil monte vers GitHub.
-  for (const t of local.values()) {
-    const e = idx.tracks[t.id];
-    if (e && !e.d && e.u >= t.updatedAt) continue;
-    if (e && e.d && e.u >= t.updatedAt) continue;
+  const send = [...local.values()].filter(t => { const e = idx.tracks[t.id]; return !e || e.u < t.updatedAt; });
+  let grouped = false;
+  if (send.length > 20) {
+    const files = await Promise.all(send.map(async t => { const content = JSON.stringify(t), u = t.updatedAt; return { path: `traces/${t.id}.json`, content, u, id: t.id, sha: await blobSha(content) }; }));
+    try { await putMany(cfg, files, `${send.length} sorties mises à jour`); grouped = true; }
+    catch (e) { console.warn('Envoi groupé impossible, envoi une par une', e); }
+    if (grouped) { for (const f of files) idx.tracks[f.id] = { u: f.u, sha: f.sha }; dirty = true; out.up += files.length; }
+  }
+  if (!grouped) for (const t of send) {
+    const e = idx.tracks[t.id], u = t.updatedAt;
     const sha = await put(cfg, `traces/${t.id}.json`, t, e && !e.d ? e.sha : null, `Sortie : ${t.name}`);
-    idx.tracks[t.id] = { u: t.updatedAt, sha }; dirty = true; out.up++;
+    idx.tracks[t.id] = { u, sha }; dirty = true; out.up++;
   }
   // 4. Vélos et vélos par défaut : la version la plus récente l'emporte.
   if ((idx.bikesAt || 0) > (L.bikesAt || 0)) await L.setBikes(idx.bikes || [], idx.bikesAt, idx.defaults || {});
