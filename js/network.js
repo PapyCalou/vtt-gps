@@ -9,7 +9,7 @@ const AGAINST = 1.25;     // surcoût d'un tronçon pris à contresens du passag
 const SMOOTH = 2;         // passes de lissage de l'altitude entre mailles voisines
 const REUSE = 4;          // surcoût d'un tronçon déjà utilisé dans la boucle (pour éviter les allers-retours)
 const LIKED = 0.45;       // un tronçon apprécié « coûte » moins : la boucle fait volontiers un détour pour lui
-const AVOIDED = 6;        // un tronçon mis à part n'est pris que si le contourner est bien plus long
+const AVOIDED = 20;       // un tronçon à ne pas prendre n'est emprunté que si le contourner est bien plus long
 
 const median = a => { a.sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
 
@@ -108,18 +108,19 @@ export function buildNetwork(tracks, segs = []) {
   }
   off[N] = e;
   for (let i = 0; i < E; i++) rev[i] = index.get(to[i] * N + from[i]);
-  // Segments marqués : mark vaut 1 sur un tronçon apprécié (dans le sens roulé), 2 sur un tronçon mis à part.
+  // Segments marqués : mark vaut 1 sur un tronçon apprécié dans ce sens, 2 sur un tronçon à ne pas prendre dans ce sens ; skip : à éviter dans les deux sens.
   const mark = new Uint8Array(E), skip = new Uint8Array(N), cells = indexSegments(segs);
   if (cells.size) for (let i = 0; i < E; i++) {
     const u = from[i], v = to[i]; if (!len[i]) continue;
     const at = segmentsAt(cells, (lat[u] + lat[v]) / 2, (lon[u] + lon[v]) / 2, (X[v] - X[u]) / len[i], (Y[v] - Y[u]) / len[i]);
-    for (const s of at) if (mark[i] !== 2) mark[i] = s.mark === 'avoid' ? 2 : 1;
-    if (mark[i] === 2) { cost[i] *= AVOIDED; skip[u] = skip[v] = 1; } else if (mark[i] === 1) cost[i] *= LIKED;
+    for (const k of at.values()) if (k && mark[i] !== 2) mark[i] = k === 'avoid' ? 2 : 1;
+    if (mark[i] === 2) cost[i] *= AVOIDED; else if (mark[i] === 1) cost[i] *= LIKED;
   }
+  for (let i = 0; i < E; i++) if (mark[i] === 2 && mark[rev[i]] === 2) skip[from[i]] = skip[to[i]] = 1;
   return { N, E, lat, lon, ele, off, to, from, len, cost, rev, mark, skip };
 }
 
-/** Nœud du réseau le plus proche de [lat, lon], avec sa distance en mètres ; skipAvoided écarte les segments mis à part. */
+/** Nœud du réseau le plus proche de [lat, lon], avec sa distance en mètres ; skipAvoided écarte les segments à éviter dans les deux sens. */
 export function nearest(net, p, skipAvoided = false) {
   const k = Math.cos(p[0] * Math.PI / 180); let best = -1, bd = Infinity;
   for (let n = 0; n < net.N; n++) {
@@ -216,9 +217,9 @@ export function composeLoops(net, start, meters, tries = 24) {
   return kept;
 }
 
-/** Avance d'environ `meters` mètres le long du réseau depuis `start`, de préférence dans le sens roulé ; renvoie le nœud atteint. */
+/** Avance d'environ `meters` mètres le long du réseau depuis `start`, de préférence dans le sens roulé ; renvoie le nœud atteint, et si le retour est permis. */
 export function along(net, start, meters) {
-  let n = start, d = 0; const seen = new Set([start]);
+  let n = start, d = 0, canReturn = true; const seen = new Set([start]);
   while (d < meters) {
     let best = -1, bc = Infinity;
     for (let e = net.off[n]; e < net.off[n + 1]; e++) {
@@ -227,7 +228,8 @@ export function along(net, start, meters) {
       if (c < bc) { bc = c; best = e; }
     }
     if (best < 0) break;
+    if (net.mark[net.rev[best]] === 2) canReturn = false;
     d += net.len[best]; n = net.to[best]; seen.add(n);
   }
-  return n;
+  return { node: n, canReturn };
 }

@@ -5,7 +5,7 @@ Application web personnelle pour gérer des traces GPS de VTT, gravel, route et 
 - Import de fichiers GPX (Garmin Connect, Strava, amis, sites spécialisés)
 - Carte de toutes les sorties, fiche détaillée avec profil altimétrique
 - Filtres par type, année, mois, pays, région, secteur, distance, dénivelé, durée et difficulté
-- Segments appréciés ou mis à part, pris en compte dans les boucles proposées
+- Segments appréciés ou à ne pas prendre, en montant ou en descendant, pris en compte dans les boucles proposées
 - Export GPX et partage vers Garmin Connect (Edge, Epix) ou OsmAnd
 - Fiches vélo, vélo par défaut par pratique, carnet d'entretien
 - Synchronisation facultative entre appareils via un dépôt GitHub privé

@@ -125,8 +125,6 @@ body.dragging #drop { display: grid; }
 @media (prefers-reduced-motion: reduce) { .prog > div { animation: none; transition: none; } }
 
 .tag.mark { border-color: var(--mc); color: var(--mc); }
-.btn.mark-like { background: #0a7d40; border-color: #0a7d40; color: #fff; }
-.btn.mark-avoid { background: #3a3a3a; border-color: #3a3a3a; color: #fff; }
 .card .seg-name { font-size: 16px; border-color: transparent; background: transparent; padding: 2px 6px; min-height: 30px; text-overflow: ellipsis; }
 .card .seg-name:hover, .card .seg-name:focus { border-color: var(--line); }
 .seg-range { display: flex; align-items: center; gap: 10px; }
@@ -149,3 +147,14 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
 .ask { border-color: var(--accent); }
 .askfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .link { background: none; border: 0; padding: 8px 0; color: var(--accent); font-weight: 600; font-size: 13px; }
+
+/* Avis sur un segment, pour chaque sens de passage */
+.way { margin: 4px 0; }
+.way > span { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
+.seg3 { display: grid; grid-template-columns: 1fr 1fr 1.4fr; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.seg3 button { border: 0; border-left: 1px solid var(--line); background: var(--surface); min-height: 40px; padding: 4px; font-size: 13px; font-weight: 600; }
+.seg3 button:first-child { border-left: 0; }
+.seg3 button[aria-pressed="true"] { background: var(--muted); color: var(--surface); }
+.seg3 button[data-v="like"][aria-pressed="true"] { background: #0a7d40; color: #fff; }
+.seg3 button[data-v="avoid"][aria-pressed="true"] { background: var(--avoid); color: var(--surface); }
+#seg-ways { margin-bottom: 10px; }
