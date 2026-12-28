@@ -1,4 +1,4 @@
-import { TYPES, LEVELS, analyse, difficulty, estimate, fmtDur, hav, cumKm } from './geo.js';
+import { TYPES, LEVELS, analyse, difficulty, estimate, fmtDur, hav, cumKm, bearing, turn, heading } from './geo.js';
 import { MARKS, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
 import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
@@ -20,7 +20,7 @@ const S = {
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
   tab: 'sorties', sel: null, editBike: null, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
-  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30 }, ideaRes: null, ideaFavs: null, loopFavs: null,
+  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '' }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null,
 };
 
@@ -569,7 +569,7 @@ function favsForLoops() {
   const i = S.idea;
   if (!S.pos || (i.start !== 'pos' && i.start !== 'around')) return null;
   const km = i.start === 'pos' ? 15 : +(i.around === 'x' ? i.aroundKm : i.around);
-  return { km, list: favIdeas(rankIdeas(S.tracks.filter(t => t.type === (i.type || 'vtt') && fromMe(t) <= km))) };
+  return { km, list: favIdeas(rankIdeas(S.tracks.filter(t => t.type === (i.type || 'vtt') && fromMe(t) <= km && (i.dir === '' || offDir(t, +i.dir) <= DIR_MAX)))) };
 }
 const ideaCards = res => `<ul class="cards">${res.map(r => cardHtml(r.t, `<span class="tag">${r.why}</span>${marksTags(r.t)}`)).join('')}</ul>`;
 function loopFavsHtml() {
@@ -611,8 +611,16 @@ function usualClimb(type, start) {
   return r.length ? r[Math.floor(r.length / 2)] : 15;
 }
 
+// Directions proposées pour une boucle, en degrés depuis le nord.
+const DIRS = [['0', 'Nord', 'le nord'], ['45', 'Nord-est', 'le nord-est'], ['90', 'Est', 'l\'est'], ['135', 'Sud-est', 'le sud-est'],
+  ['180', 'Sud', 'le sud'], ['225', 'Sud-ouest', 'le sud-ouest'], ['270', 'Ouest', 'l\'ouest'], ['315', 'Nord-ouest', 'le nord-ouest']];
+const dirName = deg => DIRS[Math.round(deg / 45) % 8][2];
+const DIR_MAX = 50;       // écart toléré, en degrés, entre la direction voulue et celle de la boucle
+const offDir = (t, dir) => dir == null ? 0 : turn(heading(t.pts), dir);
+const dirScore = (t, dir) => offDir(t, dir) / 180;      // à qualité égale, la boucle la mieux orientée passe devant
+
 /**
- * Objectif d'une recherche de boucles : une durée ou une distance.
+ * Objectif d'une recherche de boucles : une durée ou une distance, et une direction facultative (dir, en degrés, ou null).
  * En durée, km n'est qu'une première distance à essayer : chaque boucle tracée est ensuite jugée sur sa durée estimée, dénivelé compris.
  * ratio(stats) vaut 1 quand l'objectif est atteint, 1,2 quand la boucle est 20 % trop longue.
  */
@@ -620,7 +628,7 @@ function loopGoal(type, start) {
   const i = S.idea, hours = i.mode === 'dur' ? +i.dur : null, f = factor(type), climb = usualClimb(type, start);
   const est = st => estimate(type, st.km, st.dplus ?? st.km * climb, f);
   const km = hours ? hours * 3600 / (est({ km: 100, dplus: 100 * climb }) / 100) : +i.km;
-  return { hours, km, est, ratio: st => hours ? est(st) / 3600 / hours : st.km / km };
+  return { hours, km, dir: i.dir === '' ? null : +i.dir, est, ratio: st => hours ? est(st) / 3600 / hours : st.km / km };
 }
 const gapTag = (sec, hours) => { const gap = sec / 3600 - hours; return Math.abs(gap) < 0.1 ? 'pile dans le temps' : `${gap > 0 ? '+' : '−'} ${fmtDur(Math.abs(gap) * 3600)}`; };
 
@@ -689,19 +697,22 @@ async function brRoute(type, pts, avoid) {
   return (await r.json()).features[0].geometry.coordinates.map(c => [c[1], c[0], c[2]]);
 }
 
+// Un segment est-il du côté voulu ? Sans direction choisie, tous conviennent.
+const inDir = (s, start, goal) => goal.dir == null || turn(bearing(start, s.pts[s.pts.length >> 1]), goal.dir) <= 60;
+
 // Une boucle = le départ et trois points répartis sur un cercle ; le rayon est ajusté pour approcher la durée ou la distance voulue.
-async function makeLoop(type, start, goal, bearing, clockwise, engine, net) {
+async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
   let radius = goal.km * 1000 / (2 * Math.PI * 1.4), best = null, bestGap = Infinity;
   const reach = s => Math.min(...s.pts.map(p => hav(start, p))) / 1000;
   // Interdits dans les deux sens : contournés d'office. Dans un seul sens : seulement si la boucle les prend dans ce sens.
   let avoid = segsOf(type).filter(s => markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' && reach(s) < goal.km / 2);
-  let liked = net ? segsOf(type).filter(s => mainMark(s) === 'like' && reach(s) < goal.km / 2.5) : [];
+  let liked = net ? segsOf(type).filter(s => mainMark(s) === 'like' && reach(s) < goal.km / 2.5 && inDir(s, start, goal)) : [];
   for (let pass = 0; pass < (goal.hours ? 3 : 2); pass++) {
-    const center = dest(start, bearing, radius);
+    const center = dest(start, toward, radius);
     // Les segments appréciés proches du cercle (deux au plus) remplacent le point de passage voisin ; on tourne dans le sens qui les enchaîne le mieux.
     // Ceux retenus au premier passage le restent quand le rayon est ajusté.
     const around = cw => {
-      const w = [1, 2, 3].map(k => dest(center, bearing + 180 + (cw ? 90 : -90) * k, radius)), used = {}, kept = [];
+      const w = [1, 2, 3].map(k => dest(center, toward + 180 + (cw ? 90 : -90) * k, radius)), used = {}, kept = [];
       const near = liked.map(s => { const mid = s.pts[s.pts.length >> 1], d = w.map(p => hav(p, mid)), k = d.indexOf(Math.min(...d)); return { s, k, d: d[k] }; }).filter(x => pass || x.d < radius * 1.3).sort((a, b) => a.d - b.d);
       for (const x of near) if (!used[x.k] && Object.keys(used).length < 2) {
         // Dans le sens apprécié ; si les deux le sont, celui qui prolonge le mieux le parcours.
@@ -766,8 +777,8 @@ function knownNetwork(type) {
 
 // Boucles sur sentiers connus, les plus proches de l'objectif d'abord. En durée, une seconde recherche corrige la distance si le relief l'exige.
 function composeFor(net, node, type, goal) {
-  const compose = km => composeLoops(net, node, km * 1000).map(f => ({ type, known: true, overlap: f.overlap, ...analyse(f.coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2], t: null }))) }));
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + l.overlap * 1.5 + marksScore(l);
+  const compose = km => composeLoops(net, node, km * 1000, goal.dir).map(f => ({ type, known: true, overlap: f.overlap, ...analyse(f.coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2], t: null }))) })).filter(l => offDir(l, goal.dir) <= DIR_MAX);
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + l.overlap * 1.5 + marksScore(l) + dirScore(l, goal.dir);
   const loops = compose(goal.km).sort((a, b) => score(a) - score(b));
   if (goal.hours && loops.length) {
     const r = goal.ratio(loops[0].stats);
@@ -783,8 +794,9 @@ function genKnownLoops(type, start, goal, dp, fail) {
   const near = nearest(net, start);
   if (near.dist > 400) return false;
   const loops = composeFor(net, near.node, type, goal);
+  if (!loops.length && goal.dir != null) return fail(`Vos tracés ne permettent pas de boucle de cette longueur vers ${dirName(goal.dir)} depuis ce point. Essayez une autre direction, ou choisissez « Mélange ».`);
   if (!loops.length) return fail('Vos tracés ne permettent pas de boucle de cette longueur depuis ce point. Essayez une sortie plus courte ou un autre départ.');
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + l.overlap * 1.5 + marksScore(l) + (dp ? Math.abs((l.stats.dplus || 0) - dp) / dp : 0);
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + l.overlap * 1.5 + marksScore(l) + dirScore(l, goal.dir) + (dp ? Math.abs((l.stats.dplus || 0) - dp) / dp : 0);
   presentLoops(distinct(loops.sort((a, b) => score(a) - score(b))).slice(0, 3), goal);
   return true;
 }
@@ -797,7 +809,7 @@ function distinct(loops) {
 }
 
 function presentLoops(loops, goal) {
-  for (const l of loops) { l.est = goal.est(l.stats); l.hours = goal.hours; }
+  for (const l of loops) { l.est = goal.est(l.stats); l.hours = goal.hours; l.dir = goal.dir == null ? null : heading(l.pts); }
   S.loops = loops; S.loopSel = 0; S.loopMsg = ''; progressEnd(); render(true);
 }
 
@@ -850,16 +862,24 @@ async function genAround(type, goal, fail) {
       let l = null;
       if (i.net === 'known') {
         l = composeFor(net, nearest(net, d.p).node, type, goal)[0];
-      } else l = await makeLoop(type, d.p, goal, Math.random() * 360, n % 2 === 0, engine, mixNet);
+      } else l = await makeLoop(type, d.p, goal, goal.dir ?? Math.random() * 360, n % 2 === 0, engine, mixNet);
       if (l) { l.from = d.label; l.fromKm = hav(S.pos, d.p) / 1000; loops.push(l); }
     } catch (e) { lastErr = e; if (!e.status && engine === 'brouter') { engine = 'valhalla'; n--; } }
   }
+  if (!loops.length && !lastErr && goal.dir != null) return fail(`Aucune boucle de cette longueur ne part vers ${dirName(goal.dir)} depuis ces départs. Essayez une autre direction ou agrandissez le rayon.`);
   if (!loops.length) return fail(lastErr && !lastErr.status ? 'Le service de calcul est injoignable. Vérifiez votre connexion.'
     : 'Aucune boucle de cette longueur n\'a pu être tracée depuis ces départs. Essayez une autre distance.');
-  S.loopEngine = engine; S.loopNote = ''; presentLoops(loops, goal);
+  S.loopEngine = engine; S.loopNote = ''; presentLoops(towardDir(loops, goal), goal);
 }
 
-// Trace plusieurs boucles dans des directions différentes et garde les trois plus proches de la demande.
+// Garde les boucles qui vont du côté voulu. S'il n'y en a aucune (mer, falaise, pas de chemin), on les montre quand même en le disant.
+function towardDir(loops, goal) {
+  const good = loops.filter(l => offDir(l, goal.dir) <= DIR_MAX);
+  if (!good.length) S.loopNote = `${S.loopNote} Aucun chemin ne permet une boucle franchement vers ${dirName(goal.dir)} : voici les plus proches.`.trim();
+  return good.length ? good : loops.sort((a, b) => offDir(a, goal.dir) - offDir(b, goal.dir));
+}
+
+// Trace plusieurs boucles, dans des directions différentes ou en éventail autour de la direction choisie, et garde les trois plus proches de la demande.
 async function genLoops() {
   const i = S.idea, type = i.type || 'vtt';
   if (S.loopBusy) return;
@@ -885,12 +905,16 @@ async function genLoops() {
     S.loopNote = `Aucune de vos sorties ${TYPES[type].label} ne passe près de ce point : boucles calculées sur de nouveaux sentiers.`;
   } else S.loopNote = '';
   // Première boucle orientée vers un segment apprécié s'il y en a un à portée, les deux autres dans d'autres directions.
-  const targets = i.net === 'mix' ? segsOf(type).filter(s => mainMark(s) === 'like' && hav(start, s.pts[0]) / 1000 < goal.km / 3) : [];
+  const targets = i.net === 'mix' ? segsOf(type).filter(s => mainMark(s) === 'like' && hav(start, s.pts[0]) / 1000 < goal.km / 3 && inDir(s, start, goal)) : [];
   const aim = targets.length && targets[Math.floor(Math.random() * targets.length)].pts[0];
-  const base = aim ? Math.atan2((aim[1] - start[1]) * Math.cos(start[0] * Math.PI / 180), aim[0] - start[0]) * 180 / Math.PI : Math.random() * 360, ok = []; let lastErr = null, engine = 'brouter';
-  for (let n = 0; n < 3; n++) {
-    progress(n / 3, `Boucle ${n + 1} sur 3 : recherche de sentiers pour environ ${goal.hours ? fmtDur(goal.hours * 3600) : fr(goal.km) + ' km'}…`, (n + 1) / 3);
-    try { ok.push(await makeLoop(type, start, goal, base + n * 120, n % 2 === 0, engine, mixNet)); }
+  const base = aim ? bearing(start, aim) : Math.random() * 360, ok = [];
+  // Direction choisie : trois essais en éventail, puis deux de plus si le relief a dévié des boucles.
+  const aims = goal.dir == null ? [0, 120, 240].map(a => base + a) : [0, -30, 30, -15, 15].map(a => goal.dir + a);
+  let lastErr = null, engine = 'brouter';
+  for (let n = 0; n < aims.length; n++) {
+    if (n > 2 && ok.filter(l => offDir(l, goal.dir) <= DIR_MAX).length > 2) break;
+    progress(n / aims.length, n > 2 ? 'Encore un essai pour mieux suivre la direction choisie…' : `Boucle ${n + 1} sur 3 : recherche de sentiers pour environ ${goal.hours ? fmtDur(goal.hours * 3600) : fr(goal.km) + ' km'}…`, (n + 1) / aims.length);
+    try { ok.push(await makeLoop(type, start, goal, aims[n], n % 2 === 0, engine, mixNet)); }
     catch (e) {
       lastErr = e;
       // Serveur de sentiers injoignable : on bascule sur le calculateur de secours pour le reste de la recherche.
@@ -904,8 +928,8 @@ async function genLoops() {
       : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.' + (e.detail ? ' (Réponse du service : ' + String(e.detail).trim().slice(0, 160) + ')' : '')
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
   }
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + marksScore(l) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
-  presentLoops(distinct(ok.sort((a, b) => score(a) - score(b))).slice(0, 3), goal);
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + marksScore(l) + dirScore(l, goal.dir) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
+  presentLoops(distinct(towardDir(ok.sort((a, b) => score(a) - score(b)), goal)).slice(0, 3), goal);
 }
 
 async function saveLoop(n) {
@@ -924,6 +948,8 @@ function loopsHtml() {
     <div class="field"><label for="i-net">Itinéraire</label>${sel('data-i="net"', i.net, [['mix', 'Mélange (nouveaux et connus)'], ['known', 'Mes sentiers connus uniquement'], ['new', 'Nouveaux sentiers uniquement']], 'i-net')}</div>
     <p class="muted small">${i.net === 'mix' ? 'La boucle part sur de nouveaux sentiers et passe, quand elle en croise, par des tronçons de vos sorties ' + TYPES[type].label + '. Loin de vos traces, tout est nouveau.' : i.net === 'new' ? 'Calcul automatique avec un profil ' + TYPES[type].label + ' qui privilégie les sentiers et les pistes et évite le goudron autant que possible.' : 'Les boucles enchaînent des tronçons de vos sorties ' + TYPES[type].label + ' qui se croisent, de préférence dans le sens où vous les avez roulés.'}</p>
     <div class="field"><label for="i-start">Point de départ</label>${sel('data-i="start"', i.start, starts, 'i-start')}</div>
+    <div class="field"><label for="i-dir">Direction</label>${sel('data-i="dir"', i.dir, [['', 'Peu importe'], ...DIRS.map(d => [d[0], d[1]])], 'i-dir')}</div>
+    ${i.dir === '' ? '' : `<p class="muted small">Depuis ${i.start === 'around' ? 'chaque départ' : 'le départ'}, la boucle va vers ${dirName(+i.dir)} puis revient.</p>`}
     ${i.start === 'around' ? `<div class="grid2"><div class="field"><label for="i-around">Départ à moins de</label>${sel('data-i="around"', i.around, [['10', '10 km'], ['15', '15 km'], ['25', '25 km'], ['40', '40 km'], ['x', 'Autre distance…']], 'i-around')}</div>
       ${i.around === 'x' ? `<div class="field"><label for="i-aroundkm">Rayon (km)</label><input type="number" id="i-aroundkm" data-i="aroundKm" min="1" max="200" value="${esc(i.aroundKm)}"></div>` : ''}</div>
       <p class="muted small">L'application choisit jusqu'à trois points de départ dans ce rayon (départs de vos sorties, parkings au bord des sentiers) et trace une boucle depuis chacun. Vous vous y rendez ensuite avec le bouton « M'y rendre ».</p>` : ''}
@@ -935,7 +961,7 @@ function loopsHtml() {
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
       <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>
-      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${marksTags(l)}
+      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${marksTags(l)}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
     <p class="muted small" style="margin-top:8px">Durées sans les pauses, estimées d'après la distance, le dénivelé et votre rythme habituel en ${TYPES[S.loops[0].type].label}.</p>
@@ -1004,7 +1030,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.12 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.14 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -1144,7 +1170,7 @@ document.addEventListener('change', async e => {
   if (el.id === 'file') { const files = [...el.files]; el.value = ''; return importFiles(files); }
   if (el.id === 'restore') { const f = el.files[0]; el.value = ''; return f && restore(f); }
   if (d.f) { setFilter(d.f, el.value); render(true); if (d.f === 'near' && el.value) locate(true); return; }
-  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around') render(); return; }
+  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir') render(); return; }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }
   if (d.def) { if (el.value) S.settings.defaults[d.def] = el.value; else delete S.settings.defaults[d.def]; return saveBikes(); }
