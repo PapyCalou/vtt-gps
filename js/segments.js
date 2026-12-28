@@ -1,0 +1,133 @@
+// Segments appréciés (« like ») ou mis à part (« avoid ») : portions de sorties, conservées avec leur propre tracé.
+// { id, name, mark, type, trackId, pts: [[lat, lon, ele]], km, dplus, createdAt, updatedAt } ; un segment retiré devient { id, d: 1, updatedAt }.
+
+import { hav, cumKm } from './geo.js';
+
+export const MARKS = {
+  like:  { label: 'Apprécié',   color: '#0b9e4f' },
+  avoid: { label: 'Mis à part', color: '#2b2b2b' },
+};
+
+const KY = 110540, NEAR = 25;                 // à moins de 25 m, deux passages sont le même chemin
+const CLAT = 0.00025, CLON = 0.00035;         // mailles d'environ 28 m
+const kxAt = lat => 111320 * Math.cos(lat * Math.PI / 180);
+
+/** Point situé à `km` le long d'une trace (c = distances cumulées). */
+export function pointAt(pts, c, km) {
+  if (km <= 0) return pts[0].slice();
+  if (km >= c[c.length - 1]) return pts[pts.length - 1].slice();
+  let i = 1; while (c[i] < km) i++;
+  const f = (km - c[i - 1]) / (c[i] - c[i - 1] || 1), p = pts[i - 1], q = pts[i];
+  return [+(p[0] + (q[0] - p[0]) * f).toFixed(5), +(p[1] + (q[1] - p[1]) * f).toFixed(5), +(p[2] + (q[2] - p[2]) * f).toFixed(1)];
+}
+
+/** Portion d'une trace comprise entre les kilomètres a et b. */
+export function slice(pts, c, a, b) {
+  const out = [pointAt(pts, c, a)];
+  for (let i = 0; i < pts.length; i++) if (c[i] > a && c[i] < b) out.push(pts[i]);
+  out.push(pointAt(pts, c, b));
+  return out;
+}
+
+export function climb(pts) {
+  let up = 0, ref = pts[0][2];
+  for (const p of pts) { if (p[2] - ref >= 2) { up += p[2] - ref; ref = p[2]; } else if (ref - p[2] >= 2) ref = p[2]; }
+  return Math.round(up);
+}
+
+/**
+ * Position (km) du passage de la trace le plus proche de p. Quand la trace repasse au même endroit,
+ * le premier passage situé après `after` est préféré.
+ */
+export function kmNear(pts, c, p, after = 0) {
+  const kx = kxAt(p[0]), cand = [];
+  for (let i = 1; i < pts.length; i++) {
+    const ax = (pts[i - 1][1] - p[1]) * kx, ay = (pts[i - 1][0] - p[0]) * KY, dx = (pts[i][1] - pts[i - 1][1]) * kx, dy = (pts[i][0] - pts[i - 1][0]) * KY;
+    const f = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+    cand.push({ d: Math.hypot(ax + f * dx, ay + f * dy), km: c[i - 1] + f * (c[i] - c[i - 1]) });
+  }
+  const best = cand.reduce((m, x) => (x.d < m.d ? x : m));
+  const same = cand.filter(x => x.d < best.d + 12 && x.km > after);
+  if (!same.length) return best;
+  // Le minimum local du premier passage retenu.
+  let k = same[0]; for (const x of same) { if (x.km - k.km > 0.1) break; if (x.d < k.d) k = x; }
+  return k;
+}
+
+/** Points régulièrement espacés de `step` mètres : [lat, lon, direction x, direction y, longueur représentée]. */
+function resample(pts, step) {
+  const out = [];
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i - 1], q = pts[i], d = hav(p, q); if (!d) continue;
+    const n = Math.max(1, Math.round(d / step)), dx = (q[1] - p[1]) * kxAt(p[0]) / d, dy = (q[0] - p[0]) * KY / d;
+    for (let k = 0; k < n; k++) { const f = (k + 0.5) / n; out.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, dx, dy, d / n]); }
+  }
+  return out;
+}
+
+/** Index spatial des segments, pour savoir vite si un point se trouve sur l'un d'eux. */
+export function indexSegments(segs) {
+  const cells = new Map();
+  segs.forEach(s => resample(s.pts, 10).forEach(r => {
+    const k = Math.floor(r[0] / CLAT) + ',' + Math.floor(r[1] / CLON);
+    (cells.get(k) || cells.set(k, []).get(k)).push({ lat: r[0], lon: r[1], dx: r[2], dy: r[3], s });
+  }));
+  return cells;
+}
+
+/**
+ * Segments présents au point (lat, lon). Un segment apprécié ne compte que dans le sens où il a été roulé
+ * (une belle descente n'est pas une belle montée) ; un segment mis à part compte dans les deux sens.
+ */
+export function segmentsAt(cells, lat, lon, dx, dy) {
+  const found = new Set(); if (!cells.size) return found;
+  const gy = Math.floor(lat / CLAT), gx = Math.floor(lon / CLON), kx = kxAt(lat);
+  for (let y = gy - 1; y <= gy + 1; y++) for (let x = gx - 1; x <= gx + 1; x++) for (const c of cells.get(y + ',' + x) || []) {
+    if (found.has(c.s) || Math.hypot((c.lat - lat) * KY, (c.lon - lon) * kx) > NEAR) continue;
+    const dot = c.dx * dx + c.dy * dy;
+    if (c.s.mark === 'like' ? dot > 0.3 : Math.abs(dot) > 0.3) found.add(c.s);   // un chemin qui ne fait que croiser le segment n'en fait pas partie
+  }
+  return found;
+}
+
+/**
+ * Ce qu'un tracé emprunte comme segments marqués : kilomètres appréciés, kilomètres mis à part,
+ * segments parcourus au moins à moitié, et portions à surligner.
+ */
+export function measure(pts, segs) {
+  const cells = indexSegments(segs), m = { like: 0, avoid: 0, segs: [], parts: [] }, per = new Map(); let cur = null;
+  if (!cells.size) return m;
+  for (const r of resample(pts, 20)) {
+    const at = segmentsAt(cells, r[0], r[1], r[2], r[3]); let mark = null;
+    for (const s of at) { per.set(s, (per.get(s) || 0) + r[4]); if (mark !== 'avoid') mark = s.mark; }
+    if (mark) m[mark] += r[4] / 1000;
+    if (mark && cur?.mark === mark) cur.pts.push([r[0], r[1]]);
+    else { cur = mark ? { mark, pts: [[r[0], r[1]]] } : null; if (cur) m.parts.push(cur); }
+  }
+  m.parts = m.parts.filter(p => p.pts.length > 2);
+  m.segs = [...per].filter(([s, d]) => d / 1000 >= s.km * 0.5).map(([s]) => s);
+  return m;
+}
+
+/** Réunit deux listes de segments : pour chacun, la version la plus récente l'emporte. */
+export function mergeSegments(a, b) {
+  const out = new Map();
+  for (const s of [...a, ...b]) { const o = out.get(s.id); if (!o || (s.updatedAt || 0) > (o.updatedAt || 0)) out.set(s.id, s); }
+  return [...out.values()];
+}
+
+/** Points de passage (dans le sens roulé) qui font suivre un segment à un calculateur d'itinéraires, sur `maxKm` au plus. */
+export function viaPoints(s, maxKm) {
+  const c = cumKm(s.pts), km = Math.min(c[c.length - 1], maxKm), n = Math.max(1, Math.min(6, Math.round(km / 0.6)));
+  return Array.from({ length: n + 1 }, (_, k) => pointAt(s.pts, c, km * k / n).slice(0, 2));
+}
+
+/** Points répartis sur les segments à éviter, `max` au plus, sans leurs extrémités (souvent des carrefours utiles). */
+export function avoidPoints(segs, max) {
+  const total = segs.reduce((n, s) => n + s.km, 0), step = Math.max(0.08, total / max), out = [];
+  for (const s of segs) {
+    const c = cumKm(s.pts), n = Math.max(1, Math.floor(s.km / step));
+    for (let k = 0; k < n && out.length < max; k++) out.push(pointAt(s.pts, c, s.km * (k + 0.5) / n).slice(0, 2));
+  }
+  return out;
+}
