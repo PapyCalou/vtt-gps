@@ -18,7 +18,7 @@ const S = {
   tracks: [], bikes: [],
   segs: [], segEdit: null, segList: false, segFit: null,
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
-  tab: 'sorties', sel: null, editBike: null, pos: null, syncMsg: '',
+  tab: 'sorties', sel: null, editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
   idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30 }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null,
@@ -55,6 +55,17 @@ function askList() {
 }
 const fromMe = t => S.pos ? hav(S.pos, t.pts[0]) / 1000 : null;
 const placeOfTrack = t => placeOf(t.pts[0]);
+// Vélo par défaut d'une pratique (n'importe quel vélo, un gravel peut servir sur route) et sorties de cette pratique restées sans vélo.
+// Un vélo peut avoir une période d'utilisation (from, to) : une sortie hors de cette période ne lui est jamais attribuée d'office.
+const covers = (b, date) => date ? (!b.from || date >= b.from) && (!b.to || date <= b.to) : !b.from && !b.to;
+const defBike = (type, date) => {
+  const b = TYPES[type].bike && S.bikes.find(x => x.id === S.settings.defaults[type]);
+  return b && (!date || covers(b, date)) ? b.id : null;
+};
+const bikeless = (type, b) => S.tracks.filter(t => t.type === type && !t.bikeId && covers(b, t.date));
+const plural = (n, w) => `${fr(n)} ${w}${n > 1 ? 's' : ''}`;
+const sumKm = ts => ts.reduce((s, t) => s + t.stats.km, 0);
+const bikeChoices = type => S.bikes.filter(b => b.type === type).concat(S.bikes.filter(b => b.type !== type));
 const bikeOf = t => S.bikes.find(b => b.id === t.bikeId);
 
 const RANGES = {
@@ -265,7 +276,7 @@ async function importFiles(files) {
         if (same) { dup++; continue; }
         const type = g.type || 'vtt';
         const t = { id: uid(), name: g.name, type, typeSure: !!g.type, date: g.date, pts, stats, sector: 'À classer', startLabel: '',
-          bikeId: TYPES[type].bike ? (S.settings.defaults[type] || null) : null, status: stats.mov ? 'fait' : 'afaire', diff: null, notes: '', createdAt: Date.now() };
+          bikeId: defBike(type, g.date), status: stats.mov ? 'fait' : 'afaire', diff: null, notes: '', createdAt: Date.now() };
         S.tracks.push(t); fresh.push(t); await saveTrack(t); added++;
       }
     } catch (e) { bad++; console.warn(file.name, e); }
@@ -497,7 +508,6 @@ function segBand(t) {
 function viewDetail(t) {
   const st = t.stats, T = TYPES[t.type], p0 = t.pts[0], ll = `${p0[0]},${p0[1]}`;
   const sectors = [...new Set(S.tracks.map(x => x.sector))];
-  const bikes = S.bikes.filter(b => b.type === t.type).concat(S.bikes.filter(b => b.type !== t.type));
   return `<button class="back" data-act="close">‹ Toutes les sorties</button>
   <div class="titlerow"><input class="title-input" type="text" id="d-name" data-d="name" value="${esc(t.name)}" aria-label="Nom de la sortie">${starHtml(t)}</div>
   <p class="muted small">${t.date ? frDate(t.date) + ' · ' : ''}${st.loop ? 'Boucle' : 'Aller simple (arrivée différente du départ)'}${!t.typeSure ? ' · type à confirmer' : ''}</p>
@@ -526,7 +536,7 @@ function viewDetail(t) {
     <div class="field"><label for="d-sector">Secteur</label><input type="text" id="d-sector" data-d="sector" value="${esc(t.sector)}" list="sectors"><datalist id="sectors">${sectors.map(s => `<option value="${esc(s)}">`).join('')}</datalist></div>
     <div class="field"><label for="d-status">Statut</label>${sel('data-d="status"', t.status, [['fait', 'Déjà faite'], ['afaire', 'À faire']], 'd-status')}</div>
   </div>
-  ${T.bike ? `<div class="field"><label for="d-bike">Vélo utilisé</label>${sel('data-d="bikeId"', t.bikeId || '', [['', S.bikes.length ? 'Non renseigné' : 'Aucun vélo enregistré (rubrique Vélos)'], ...bikes.map(b => [b.id, `${b.name} (${TYPES[b.type].label})`])], 'd-bike')}</div>` : ''}
+  ${T.bike ? `<div class="field"><label for="d-bike">Vélo utilisé</label>${sel('data-d="bikeId"', t.bikeId || '', [['', S.bikes.length ? 'Non renseigné' : 'Aucun vélo enregistré (rubrique Vélos)'], ...bikeChoices(t.type).map(b => [b.id, `${b.name} (${TYPES[b.type].label})`])], 'd-bike')}</div>${S.bikes.length ? '' : `<p><button class="btn" data-act="newbike" data-type="${t.type}">Ajouter un vélo</button></p>`}` : ''}
   <div class="field"><label for="d-notes">Notes (état du terrain, passages techniques…)</label><textarea id="d-notes" data-d="notes">${esc(t.notes)}</textarea></div>
   <button class="btn danger" data-act="del">Supprimer cette sortie</button>`;
 }
@@ -911,7 +921,7 @@ async function genLoops() {
 async function saveLoop(n) {
   const l = S.loops[n];
   const t = { id: uid(), name: `Boucle ${TYPES[l.type].label} ${fr(l.stats.km)} km`, type: l.type, typeSure: true, date: null, pts: l.pts, stats: l.stats,
-    sector: 'À classer', startLabel: '', bikeId: TYPES[l.type].bike ? (S.settings.defaults[l.type] || null) : null, status: 'afaire', diff: null, notes: '', createdAt: Date.now() };
+    sector: 'À classer', startLabel: '', bikeId: defBike(l.type), status: 'afaire', diff: null, notes: '', createdAt: Date.now() };
   S.tracks.push(t); await saveTrack(t); S.loops = null; toast('Boucle enregistrée dans vos sorties, à faire.'); openTrack(t.id); locateSectors([t]);
 }
 
@@ -954,19 +964,46 @@ function viewBikes() {
   if (S.editBike) return viewBikeForm();
   const bikeTypes = Object.entries(TYPES).filter(([, T]) => T.bike);
   return `<div class="ph"><h1>Mes vélos</h1><button class="btn primary" data-act="newbike">Ajouter un vélo</button></div>
-  ${S.bikes.length ? `<ul class="cards">${S.bikes.map(b => { const k = bikeTotals(b), def = S.settings.defaults[b.type] === b.id;
+  ${S.bikes.length ? `<ul class="cards">${S.bikes.map(b => { const k = bikeTotals(b), def = bikeTypes.filter(([key]) => S.settings.defaults[key] === b.id).map(([, T]) => T.label);
     return `<li><button class="card" data-act="editbike" data-id="${b.id}" style="--tc:${TYPES[b.type].color}">
       <span class="ttl">${esc(b.name)}</span><span class="sub">${TYPES[b.type].label}${[b.brand, b.model, b.year].filter(Boolean).length ? ' · ' + esc([b.brand, b.model, b.year].filter(Boolean).join(' ')) : ''}</span>
       <span class="nums"><span><b>${fr(k.km)}</b> km</span><span><b>${fr(k.dp)}</b> m D+</span><span><b>${k.n}</b> sortie${k.n > 1 ? 's' : ''}</span></span>
-      <span class="foot">${def ? `<span class="tag">Par défaut en ${TYPES[b.type].label}</span>` : ''}</span></button></li>`; }).join('')}</ul>`
+      <span class="foot">${def.map(l => `<span class="tag">Par défaut en ${l}</span>`).join('')}</span></button></li>`; }).join('')}</ul>`
     : `<div class="empty"><p><b>Aucun vélo enregistré.</b></p><p class="muted">Créez une fiche par vélo, puis choisissez celui utilisé par défaut pour chaque pratique.</p></div>`}
   <h2>Vélo par défaut</h2>
-  <div class="box">${bikeTypes.map(([k, T]) => `<div class="field"><label for="def-${k}">${T.label}</label>${sel(`data-def="${k}"`, S.settings.defaults[k] || '', [['', 'Aucun'], ...S.bikes.filter(b => b.type === k).map(b => [b.id, b.name])], 'def-' + k)}</div>`).join('')}
-    <p class="muted small">À l'import, chaque sortie reçoit le vélo par défaut de son type. Vous pouvez le changer sur la fiche de la sortie.</p></div>`;
+  <div class="box">${S.bikes.length ? bikeTypes.map(([k, T]) => { const cur = defBike(k), list = cur ? bikeless(k, S.bikes.find(b => b.id === cur)) : [], n = list.length;
+    return `<div class="field"><label for="def-${k}">${T.label}</label>${sel(`data-def="${k}"`, cur || '', [['', 'Aucun'], ...bikeChoices(k).map(b => [b.id, b.type === k ? b.name : `${b.name} (${TYPES[b.type].label})`])], 'def-' + k)}
+      ${n ? `<button class="btn fill" data-act="fillbike" data-type="${k}">L'attribuer ${n > 1 ? `aux ${n} sorties` : 'à la sortie'} ${T.label} sans vélo (${fr(sumKm(list))} km)</button>` : ''}</div>`; }).join('')
+    + '<p class="muted small">Chaque nouvelle sortie reçoit le vélo par défaut de son type. Vous pouvez le changer sur la fiche de la sortie. Pour voir ou corriger les sorties d\'un vélo, ouvrez sa fiche.</p>'
+    : `<p class="muted small">Ajoutez d'abord un vélo : le premier de chaque pratique devient son vélo par défaut.</p>
+    <div class="row">${bikeTypes.map(([k, T]) => `<button class="btn" data-act="newbike" data-type="${k}">Ajouter un vélo ${T.label}</button>`).join('')}</div>`}</div>`;
+}
+
+// Période d'utilisation : ce qu'elle retire ou ajoute au vélo. Rien ne bouge avant un appui sur un bouton.
+const outside = b => bikeTotals(b).ts.filter(t => t.date && !covers(b, t.date));
+function periodInfo(b) {
+  const out = outside(b), add = bikeless(b.type, b), k = bikeTotals(b), left = k.km - sumKm(out);
+  return `${out.length ? `<p class="small"><b>${plural(out.length, 'sortie')}</b> (${fr(sumKm(out))} km) en dehors de ces dates. Sans elles, ce vélo aurait <b>${fr(left)} km</b> en ${plural(k.n - out.length, 'sortie')}.</p>
+    <button class="btn" data-act="trimbike">Retirer ce vélo de ${out.length > 1 ? `ces ${out.length} sorties` : 'cette sortie'}</button>`
+    : b.from || b.to ? '<p class="muted small">Toutes les sorties de ce vélo sont dans ces dates.</p>' : ''}
+  ${add.length ? `<button class="btn fill" data-act="fillbike" data-type="${b.type}" data-id="${b.id}">Ajouter ${add.length > 1 ? `les ${add.length} sorties` : 'la sortie'} ${TYPES[b.type].label} sans vélo${b.from || b.to ? ' de ces dates' : ''} (${fr(sumKm(add))} km)</button>` : ''}`;
+}
+function bikeRides(b, k) {
+  const ts = k.ts.slice().sort((x, y) => (y.date || '').localeCompare(x.date || '')), shown = S.bikeAll ? ts : ts.slice(0, 10);
+  let sum = 0;
+  return `<h2>Dates d'utilisation</h2>
+  <div class="box"><p class="muted small">Si ce vélo a reçu des sorties faites avec un autre, indiquez depuis quand vous l'utilisez.</p>
+    <div class="grid2"><div class="field"><label for="bp-from">Utilisé depuis</label><input type="date" id="bp-from" data-bp="from" value="${b.from || ''}"></div>
+    <div class="field"><label for="bp-to">Jusqu'au (facultatif)</label><input type="date" id="bp-to" data-bp="to" value="${b.to || ''}"></div></div>
+    <div id="bp-info">${periodInfo(b)}</div></div>
+  <h2>Sorties de ce vélo (${k.n})</h2>
+  <div class="box">${ts.length ? `<p class="muted small">De la plus récente à la plus ancienne. Le cumul indique les kilomètres faits depuis chaque sortie. Touchez une sortie pour l'ouvrir et changer son vélo.</p>
+    ${shown.map(t => { sum += t.stats.km; return `<div class="maint ride"><button data-act="open" data-id="${t.id}"><b>${esc(t.name)}</b><br><span class="muted small">${t.date ? frDate(t.date) : 'Sans date'} · ${fr(t.stats.km, 1)} km · cumul ${fr(sum)} km</span></button><button class="btn" data-act="offbike" data-id="${t.id}" aria-label="Retirer ce vélo de ${esc(t.name)}">Retirer</button></div>`; }).join('')}
+    ${ts.length > shown.length ? `<button class="btn block" data-act="bikeall">Voir les ${ts.length} sorties</button>` : ''}` : '<p class="muted small">Aucune sortie faite avec ce vélo.</p>'}</div>`;
 }
 
 function viewBikeForm() {
-  const isNew = S.editBike === 'new', b = isNew ? { type: 'vtt', maint: [] } : S.bikes.find(x => x.id === S.editBike), k = isNew ? null : bikeTotals(b);
+  const isNew = S.editBike === 'new', b = isNew ? { type: S.newBikeType, maint: [] } : S.bikes.find(x => x.id === S.editBike), k = isNew ? null : bikeTotals(b);
   const bikeTypes = Object.entries(TYPES).filter(([, T]) => T.bike).map(([key, T]) => [key, T.label]);
   return `<button class="back" data-act="closebike">‹ Tous les vélos</button>
   <div class="ph"><h1>${isNew ? 'Nouveau vélo' : esc(b.name)}</h1></div>
@@ -975,9 +1012,11 @@ function viewBikeForm() {
     <div class="field"><label for="b-name">Nom du vélo</label><input type="text" id="b-name" data-b="name" value="${esc(b.name || '')}" placeholder="Ex. : mon tout-suspendu"></div>
     <div class="field"><label for="b-type">Pratique</label>${sel('data-b="type"', b.type, bikeTypes, 'b-type')}</div>
     ${BIKE_FIELDS.map(([key, label]) => `<div class="field"><label for="b-${key}">${label}</label><input type="text" id="b-${key}" data-b="${key}" value="${esc(b[key] || '')}"></div>`).join('')}
+    ${isNew ? '<div class="field"><label for="b-from">Utilisé depuis</label><input type="date" id="b-from" data-b="from"></div>' : ''}
   </div>
   <div class="field"><label for="b-notes">Notes</label><textarea id="b-notes" data-b="notes">${esc(b.notes || '')}</textarea></div>
   <div class="row"><button class="btn primary" data-act="savebike">Enregistrer</button>${isNew ? '' : '<button class="btn danger" data-act="delbike">Supprimer ce vélo</button>'}</div>
+  ${isNew ? '' : bikeRides(b, k)}
   ${isNew ? '' : `<h2>Carnet d'entretien</h2><div class="box">
     ${(b.maint || []).length ? b.maint.slice().sort((x, y) => y.date.localeCompare(x.date)).map(m => {
       const since = k.ts.filter(t => (t.date || '') >= m.date).reduce((s, t) => s + t.stats.km, 0);
@@ -1004,7 +1043,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.12 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.13 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -1080,25 +1119,37 @@ const ACTIONS = {
   loops: () => { S.loopFavs = favsForLoops(); return genLoops(); },
   showloop: el => { S.loopSel = +el.dataset.n; if (innerWidth < 900) { S.tab = 'carte'; S.loopMap = true; } render(true); },
   saveloop: el => saveLoop(+el.dataset.n),
-  newbike: () => { S.editBike = 'new'; render(); },
-  editbike: el => { S.editBike = el.dataset.id; render(); },
+  newbike: el => { S.newBikeType = el.dataset.type || 'vtt'; S.editBike = 'new'; S.tab = 'velos'; S.sel = null; render(true); },
+  fillbike: async el => {
+    const type = el.dataset.type, b = S.bikes.find(x => x.id === (el.dataset.id || defBike(type))), list = b ? bikeless(type, b) : [];
+    if (!list.length || !confirm(`Attribuer « ${b.name} » à ${list.length} sortie${list.length > 1 ? 's' : ''} ${TYPES[type].label} sans vélo (${fr(sumKm(list))} km) ? Les sorties qui ont déjà un vélo ne changent pas.`)) return;
+    for (const t of list) { t.bikeId = b.id; await saveTrack(t); }
+    toast(`« ${b.name} » attribué à ${list.length} sortie${list.length > 1 ? 's' : ''}.`); render();
+  },
+  trimbike: async () => {
+    const b = S.bikes.find(x => x.id === S.editBike), out = outside(b);
+    if (!out.length || !confirm(`Retirer « ${b.name} » de ${plural(out.length, 'sortie')} ? Les sorties restent dans la bibliothèque, sans vélo.`)) return;
+    for (const t of out) { t.bikeId = null; await saveTrack(t); }
+    toast(`« ${b.name} » retiré de ${plural(out.length, 'sortie')}.`); render();
+  },
+  offbike: async el => { const t = S.tracks.find(x => x.id === el.dataset.id); t.bikeId = null; await saveTrack(t); toast('Vélo retiré de cette sortie.'); render(); },
+  bikeall: () => { S.bikeAll = true; render(); },
+  editbike: el => { S.editBike = el.dataset.id; S.bikeAll = false; render(); },
   closebike: () => { S.editBike = null; render(); },
   savebike: async () => {
     const data = {}; for (const el of document.querySelectorAll('[data-b]')) data[el.dataset.b] = el.value.trim();
     if (!data.name) return toast('Donnez un nom à ce vélo.');
+    let msg = 'Vélo enregistré.';
     if (S.editBike === 'new') {
       const b = { id: uid(), maint: [], ...data }; S.bikes.push(b);
-      if (!S.settings.defaults[b.type]) {
-        // Premier vélo de cette pratique : il devient le vélo par défaut, y compris pour les sorties déjà importées sans vélo.
-        S.settings.defaults[b.type] = b.id;
-        for (const t of S.tracks) if (t.type === b.type && !t.bikeId) { t.bikeId = b.id; await saveTrack(t); }
-      }
+      // Premier vélo de cette pratique : il devient le vélo par défaut.
+      if (!defBike(b.type)) { S.settings.defaults[b.type] = b.id; msg = `Vélo enregistré, par défaut en ${TYPES[b.type].label}.`; }
     } else {
       const b = S.bikes.find(x => x.id === S.editBike);
       if (b.type !== data.type && S.settings.defaults[b.type] === b.id) delete S.settings.defaults[b.type];
       Object.assign(b, data);
     }
-    await saveBikes(); S.editBike = null; toast('Vélo enregistré.'); render();
+    await saveBikes(); S.editBike = null; toast(msg); render();
   },
   delbike: async () => {
     const b = S.bikes.find(x => x.id === S.editBike);
@@ -1147,14 +1198,21 @@ document.addEventListener('change', async e => {
   if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around') render(); return; }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }
-  if (d.def) { if (el.value) S.settings.defaults[d.def] = el.value; else delete S.settings.defaults[d.def]; return saveBikes(); }
+  if (d.bp) {
+    // Sans tout redessiner : la date peut être encore en cours de saisie.
+    const b = S.bikes.find(x => x.id === S.editBike);
+    if (el.value && el.value < '1980') return;
+    b[d.bp] = el.value; $('#bp-info').innerHTML = periodInfo(b); return saveBikes();
+  }
+  if (d.def) { if (el.value) S.settings.defaults[d.def] = el.value; else delete S.settings.defaults[d.def]; await saveBikes(); return render(); }
   if (d.d) {
     const t = S.tracks.find(x => x.id === S.sel); if (!t) return;
     let v = el.value;
     if (d.d === 'bikeId') v = v || null;
     if (d.d === 'name' || d.d === 'sector') { v = v.trim(); if (!v) { el.value = t[d.d]; return; } }
+    // Changement de type : le vélo par défaut suit, un vélo choisi à la main reste.
+    if (d.d === 'type') { t.typeSure = true; if (!TYPES[v].bike || !t.bikeId || t.bikeId === defBike(t.type)) t.bikeId = defBike(v, t.date); }
     t[d.d] = v;
-    if (d.d === 'type') { t.typeSure = true; t.bikeId = TYPES[v].bike ? (S.settings.defaults[v] || null) : null; }
     await saveTrack(t);
     if (d.d === 'type') { const own = segsOf().filter(s => s.trackId === t.id); for (const s of own) { s.type = v; s.updatedAt = Date.now(); } if (own.length) await saveSegs(); }
     if (d.d !== 'notes' && d.d !== 'name') render(); else drawTracks();

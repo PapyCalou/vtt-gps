@@ -80,6 +80,7 @@ select, input[type=text], input[type=number], input[type=date], input[type=passw
 textarea { min-height: 72px; resize: vertical; }
 label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
 .field { margin-bottom: 10px; }
+.fill { margin-top: 6px; font-size: 14px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; color: var(--ink); }
 .check input { width: 18px; height: 18px; }
@@ -108,6 +109,8 @@ label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); 
 .title-input { font-size: 20px; font-weight: 700; border-color: transparent; background: transparent; padding: 4px 6px; margin-left: -6px; }
 .title-input:hover, .title-input:focus { border-color: var(--line); background: var(--surface); }
 .empty { background: var(--surface); border: 1px dashed var(--line); border-radius: 12px; padding: 22px; text-align: center; }
+.ride { align-items: center; }
+.ride > button:first-child { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .maint { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
 
 #toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 2000; max-width: 90vw; text-align: center; }
