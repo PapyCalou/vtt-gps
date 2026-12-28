@@ -6,20 +6,63 @@ import { indexSegments, segmentsAt } from './segments.js';
 const CELL = 18;          // taille d'une maille en mètres : deux passages à moins de ~18 m sont le même chemin
 const STEP = 15;          // pas de rééchantillonnage des traces en mètres
 const AGAINST = 1.25;     // surcoût d'un tronçon pris à contresens du passage enregistré
+const SMOOTH = 2;         // passes de lissage de l'altitude entre mailles voisines
 const REUSE = 4;          // surcoût d'un tronçon déjà utilisé dans la boucle (pour éviter les allers-retours)
 const LIKED = 0.45;       // un tronçon apprécié « coûte » moins : la boucle fait volontiers un détour pour lui
 const AVOIDED = 6;        // un tronçon mis à part n'est pris que si le contourner est bien plus long
+
+const median = a => { a.sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+
+/**
+ * Altitude de chaque maille. L'altimètre d'une sortie peut être décalé de plusieurs dizaines de mètres, voire en panne :
+ * sans correction, passer d'une trace à l'autre créerait de fausses montées et fausserait le dénivelé des boucles.
+ * On recale donc les sorties les unes sur les autres et on ignore celles dont l'altitude est incohérente.
+ */
+function levelElevations(samples, adj) {
+  const N = adj.length, ele = new Float32Array(N), shared = new Uint8Array(N), shift = samples.map(() => 0), usable = samples.map(() => true);
+  const owner = new Int32Array(N).fill(-1);
+  samples.forEach((s, t) => { for (const n of s.n) { if (owner[n] >= 0 && owner[n] !== t) shared[n] = 1; owner[n] = t; } });
+  const settle = () => {
+    const at = Array.from({ length: N }, () => []);
+    samples.forEach((s, t) => { if (usable[t]) s.n.forEach((n, i) => at[n].push(s.e[i] - shift[t])); });
+    for (let n = 0; n < N; n++) ele[n] = at[n].length ? median(at[n]) : NaN;
+  };
+  settle();
+  for (let pass = 0; pass < 6; pass++) {
+    samples.forEach((s, t) => {
+      if (!usable[t]) return;
+      const gaps = []; s.n.forEach((n, i) => { if (shared[n] && !isNaN(ele[n])) gaps.push(s.e[i] - ele[n]); });
+      if (gaps.length < 20) return;
+      shift[t] = median(gaps);
+      if (pass > 1 && median(gaps.map(g => Math.abs(g - shift[t]))) > 15) usable[t] = false;
+    });
+    settle();
+  }
+  // Mailles sans altitude fiable : on les remplit de proche en proche depuis leurs voisines.
+  const mean = (n, self) => { let sum = self ? ele[n] : 0, k = self ? 1 : 0; for (const v of adj[n].keys()) if (!isNaN(ele[v])) { sum += ele[v]; k++; } return k ? sum / k : NaN; };
+  let holes = []; for (let n = 0; n < N; n++) if (isNaN(ele[n])) holes.push(n);
+  while (holes.length) {
+    const vals = holes.map(n => mean(n, false)), left = [];
+    holes.forEach((n, i) => { if (isNaN(vals[i])) left.push(n); else ele[n] = vals[i]; });
+    if (left.length === holes.length) { for (const n of left) ele[n] = 0; break; }
+    holes = left;
+  }
+  // Léger lissage entre voisines : il efface la dérive restante d'une trace à l'autre.
+  for (let pass = 0; pass < SMOOTH; pass++) ele.set(Float32Array.from(ele, (_, n) => mean(n, true)));
+  return ele;
+}
 
 export function buildNetwork(tracks, segs = []) {
   if (!tracks.length) return null;
   const lat0 = tracks[0].pts[0][0], lon0 = tracks[0].pts[0][1];
   const kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110540;
-  const ids = new Map(), sx = [], sy = [], se = [], cnt = [], adj = [], cell = [];
+  const ids = new Map(), sx = [], sy = [], cnt = [], adj = [], cell = [];
+  const samples = tracks.map(() => ({ n: [], e: [] })); let cur;      // altitudes relevées par chaque sortie, maille par maille
   const node = (x, y, e) => {
     const gx = Math.round(x / CELL), gy = Math.round(y / CELL), k = gx + ',' + gy;
     let n = ids.get(k);
-    if (n === undefined) { n = sx.length; ids.set(k, n); sx.push(0); sy.push(0); se.push(0); cnt.push(0); adj.push(new Map()); cell.push([gx, gy]); }
-    sx[n] += x; sy[n] += y; se[n] += e; cnt[n]++;
+    if (n === undefined) { n = sx.length; ids.set(k, n); sx.push(0); sy.push(0); cnt.push(0); adj.push(new Map()); cell.push([gx, gy]); }
+    sx[n] += x; sy[n] += y; cnt[n]++; cur.n.push(n); cur.e.push(e);
     return n;
   };
   const link = (u, v, ridden) => {
@@ -27,8 +70,8 @@ export function buildNetwork(tracks, segs = []) {
     adj[u].set(v, (adj[u].get(v) || 0) | (ridden ? 1 : 2));
     if (!adj[v].has(u)) adj[v].set(u, 0);
   };
-  for (const t of tracks) {
-    let prev = -1, carry = 0;
+  for (const [ti, t] of tracks.entries()) {
+    let prev = -1, carry = 0; cur = samples[ti];
     for (let i = 0; i < t.pts.length; i++) {
       const p = t.pts[i], x = (p[1] - lon0) * kx, y = (p[0] - lat0) * ky;
       if (i === 0) { prev = node(x, y, p[2]); continue; }
@@ -51,8 +94,8 @@ export function buildNetwork(tracks, segs = []) {
       if (v !== undefined && !adj[u].has(v)) { adj[u].set(v, 2); adj[v].set(u, 2); }
     }
   }
-  const X = new Float64Array(N), Y = new Float64Array(N), ele = new Float32Array(N), lat = new Float64Array(N), lon = new Float64Array(N);
-  for (let n = 0; n < N; n++) { X[n] = sx[n] / cnt[n]; Y[n] = sy[n] / cnt[n]; ele[n] = se[n] / cnt[n]; lat[n] = lat0 + Y[n] / ky; lon[n] = lon0 + X[n] / kx; }
+  const X = new Float64Array(N), Y = new Float64Array(N), ele = levelElevations(samples, adj), lat = new Float64Array(N), lon = new Float64Array(N);
+  for (let n = 0; n < N; n++) { X[n] = sx[n] / cnt[n]; Y[n] = sy[n] / cnt[n]; lat[n] = lat0 + Y[n] / ky; lon[n] = lon0 + X[n] / kx; }
   let E = 0; for (const m of adj) E += m.size;
   const off = new Int32Array(N + 1), to = new Int32Array(E), from = new Int32Array(E), len = new Float32Array(E), cost = new Float32Array(E), rev = new Int32Array(E);
   const index = new Map(); let e = 0;
