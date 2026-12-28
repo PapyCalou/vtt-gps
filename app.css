@@ -131,8 +131,8 @@ body.dragging #drop { display: grid; }
 .titlerow { display: flex; align-items: center; gap: 4px; }
 .titlerow .title-input { flex: 1; min-width: 0; }
 .favchip::before { display: none; }
-.feel { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
-.feel button { border: 1px solid var(--line); border-top: 4px solid var(--lc); background: var(--surface); border-radius: 8px; min-height: 48px; padding: 4px 2px; font-size: 13px; font-weight: 600; line-height: 1.2; }
+.feel { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-bottom: 8px; }
+.feel button { border: 1px solid var(--line); border-top: 4px solid var(--lc); background: var(--surface); border-radius: 8px; min-height: 48px; padding: 4px 1px; font-size: 12px; font-weight: 600; line-height: 1.2; }
 .feel button[aria-pressed="true"] { background: var(--lc); border-color: var(--lc); color: #fff; box-shadow: 0 0 0 2px var(--ink); }
 .ask { border-color: var(--accent); }
 .askfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

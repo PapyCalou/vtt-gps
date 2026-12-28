@@ -18,7 +18,7 @@ const S = {
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
   tab: 'sorties', sel: null, editBike: null, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
-  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30 }, ideaRes: null,
+  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30 }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null,
 };
 
@@ -415,8 +415,36 @@ function viewIdeas() {
     <label class="check"><input type="checkbox" id="i-near" data-i="near"${i.near ? ' checked' : ''}> Départ à moins de <input type="number" id="i-radius" data-i="radius" min="1" max="300" value="${i.radius}" style="width:74px" aria-label="Rayon en km"> km de ma position</label>
     <p style="margin-top:12px"><button class="btn primary block" data-act="idea">Chercher</button></p>
   </div>
-  ${res ? (res.length ? `<h2>Les plus proches de votre demande</h2><ul class="cards">${res.map(r => cardHtml(r.t, `<span class="tag">${r.why}</span>`)).join('')}</ul>` : `<div class="empty"><p class="muted">Aucune sortie ne convient. Élargissez la pratique ou le rayon.</p></div>`) : ''}
-  ${loopsHtml()}`;
+  ${S.ideaFavs?.length ? `<h2>Dans vos favoris</h2>${ideaCards(S.ideaFavs)}` : ''}
+  ${res ? (res.length ? `<h2>${S.ideaFavs?.length ? 'Vos autres sorties' : 'Les plus proches de votre demande'}</h2>${ideaCards(res)}` : S.ideaFavs?.length ? '' : `<div class="empty"><p class="muted">Aucune sortie ne convient. Élargissez la pratique ou le rayon.</p></div>`) : ''}
+  ${loopsHtml()}
+  ${loopFavsHtml()}`;
+}
+
+// Classe des sorties selon leur écart avec la demande (temps, ou distance et dénivelé).
+function rankIdeas(list) {
+  const i = S.idea;
+  return list.map(t => {
+    if (i.mode === 'dur') { const d = durOf(t) / 3600, gap = d - +i.dur; return { t, s: Math.abs(gap) / +i.dur, why: Math.abs(gap) < 0.1 ? 'pile dans le temps' : `${gap > 0 ? '+' : '−'} ${fmtDur(Math.abs(gap) * 3600)}` }; }
+    const gk = t.stats.km - +i.km, gd = i.dp ? (t.stats.dplus || 0) - +i.dp : 0;
+    return { t, s: Math.abs(gk) / +i.km + (i.dp ? Math.abs(gd) / +i.dp : 0), why: `${gk >= 0 ? '+' : '−'} ${fr(Math.abs(gk), 1)} km${i.dp ? `, ${gd >= 0 ? '+' : '−'} ${fr(Math.abs(gd))} m` : ''}` };
+  }).sort((a, b) => a.s - b.s);
+}
+// Trois favoris au plus, sans ceux qui s'écartent de plus de moitié de la demande.
+const favIdeas = ranked => ranked.filter(r => r.t.fav && r.s <= 0.5).slice(0, 3);
+
+// Favoris proposés à côté des nouvelles boucles quand le départ est la position actuelle.
+function favsForLoops() {
+  const i = S.idea;
+  if (!S.pos || (i.start !== 'pos' && i.start !== 'around')) return null;
+  const km = i.start === 'pos' ? 15 : +(i.around === 'x' ? i.aroundKm : i.around);
+  return { km, list: favIdeas(rankIdeas(S.tracks.filter(t => t.type === (i.type || 'vtt') && fromMe(t) <= km))) };
+}
+const ideaCards = res => `<ul class="cards">${res.map(r => cardHtml(r.t, `<span class="tag">${r.why}</span>`)).join('')}</ul>`;
+function loopFavsHtml() {
+  const f = S.loopFavs; if (!f) return '';
+  return `<h2>Vos favoris au départ de votre position</h2>${f.list.length ? ideaCards(f.list)
+    : `<p class="muted small">${S.tracks.some(t => t.fav) ? `Aucun de vos favoris ne part à moins de ${fr(f.km)} km de vous avec ces critères.` : 'Vous n\'avez pas encore de favori. Touchez l\'étoile ☆ d\'une sortie pour qu\'elle soit proposée ici.'}</p>`}`;
 }
 
 function findIdeas() {
@@ -424,11 +452,9 @@ function findIdeas() {
   if (i.near && !S.pos) { toast('Touchez d\'abord le bouton de localisation sur la carte.'); locate(); }
   let list = S.tracks.filter(t => !i.type || t.type === i.type);
   if (i.near && S.pos) list = list.filter(t => fromMe(t) <= +i.radius);
-  S.ideaRes = list.map(t => {
-    if (i.mode === 'dur') { const d = durOf(t) / 3600, gap = d - +i.dur; return { t, s: Math.abs(gap) / +i.dur, why: Math.abs(gap) < 0.1 ? 'pile dans le temps' : `${gap > 0 ? '+' : '−'} ${fmtDur(Math.abs(gap) * 3600)}` }; }
-    const gk = t.stats.km - +i.km, gd = i.dp ? (t.stats.dplus || 0) - +i.dp : 0;
-    return { t, s: Math.abs(gk) / +i.km + (i.dp ? Math.abs(gd) / +i.dp : 0), why: `${gk >= 0 ? '+' : '−'} ${fr(Math.abs(gk), 1)} km${i.dp ? `, ${gd >= 0 ? '+' : '−'} ${fr(Math.abs(gd))} m` : ''}` };
-  }).sort((a, b) => a.s - b.s).slice(0, 5);
+  const ranked = rankIdeas(list);
+  S.ideaFavs = favIdeas(ranked);
+  S.ideaRes = ranked.filter(r => !S.ideaFavs.includes(r)).slice(0, 5);
   render();
 }
 
@@ -811,7 +837,7 @@ const ACTIONS = {
     await db.delTrack(t.id); await saveSettings(); scheduleSync(); S.sel = null; render(true);
   },
   idea: findIdeas,
-  loops: genLoops,
+  loops: () => { S.loopFavs = favsForLoops(); return genLoops(); },
   showloop: el => { S.loopSel = +el.dataset.n; if (innerWidth < 900) { S.tab = 'carte'; S.loopMap = true; } render(true); },
   saveloop: el => saveLoop(+el.dataset.n),
   newbike: () => { S.editBike = 'new'; render(); },

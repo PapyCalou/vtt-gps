@@ -8,6 +8,7 @@ export const TYPES = {
 };
 
 export const LEVELS = [
+  { label: 'Très facile',    color: '#0b7285' },
   { label: 'Facile',         color: '#2b8a3e' },
   { label: 'Modérée',        color: '#1c6dd0' },
   { label: 'Difficile',      color: '#d62828' },
@@ -106,11 +107,11 @@ export function analyse(raw) {
   };
 }
 
-/** Niveau de difficulté 0..3 selon le type, la distance et le dénivelé. */
+/** Niveau de difficulté 0..4 (indice dans LEVELS) selon le type, la distance et le dénivelé. */
 export function difficulty(type, km, dplus) {
   const T = TYPES[type] || TYPES.vtt;
   const score = km * T.kf + (dplus || 0) / T.df;
-  return score < 25 ? 0 : score < 45 ? 1 : score < 70 ? 2 : 3;
+  return score < 12 ? 0 : score < 25 ? 1 : score < 45 ? 2 : score < 70 ? 3 : 4;
 }
 
 /** Durée estimée en secondes ; factor = calibrage personnel. */
