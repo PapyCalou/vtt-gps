@@ -678,10 +678,10 @@ const gapTag = (sec, hours) => { const gap = sec / 3600 - hours; return Math.abs
 // Calcul d'itinéraires : serveur Valhalla public d'OpenStreetMap (FOSSGIS), sans compte ni clé.
 const VALHALLA = 'https://valhalla1.openstreetmap.de';
 const COSTING = {
-  vtt:    ['bicycle', { bicycle: { bicycle_type: 'Mountain', use_roads: 0.1, avoid_bad_surfaces: 0, use_hills: 0.8 } }],
-  gravel: ['bicycle', { bicycle: { bicycle_type: 'Cross', use_roads: 0.25, avoid_bad_surfaces: 0.2, use_hills: 0.6 } }],
-  route:  ['bicycle', { bicycle: { bicycle_type: 'Road', use_roads: 0.6, avoid_bad_surfaces: 0.9 } }],
-  rando:  ['pedestrian', { pedestrian: { use_hills: 0.8 } }],
+  vtt:    ['bicycle', { bicycle: { bicycle_type: 'Mountain', use_ferry: 0, use_roads: 0.1, avoid_bad_surfaces: 0, use_hills: 0.8 } }],
+  gravel: ['bicycle', { bicycle: { bicycle_type: 'Cross', use_ferry: 0, use_roads: 0.25, avoid_bad_surfaces: 0.2, use_hills: 0.6 } }],
+  route:  ['bicycle', { bicycle: { bicycle_type: 'Road', use_ferry: 0, use_roads: 0.6, avoid_bad_surfaces: 0.9 } }],
+  rando:  ['pedestrian', { pedestrian: { use_ferry: 0, use_hills: 0.8 } }],
 };
 
 /** Décode une polyligne Valhalla (précision 6) en [[lat, lon]]. */
@@ -710,13 +710,68 @@ async function routeThrough(type, pts, avoid) {
   const [costing, costing_options] = COSTING[type];
   const j = await valhalla('/route', { costing, costing_options, units: 'kilometers', directions_type: 'none',
     ...(avoid.length ? { exclude_locations: avoidPoints(avoid, 40).map(p => ({ lat: p[0], lon: p[1] })) } : {}),
-    locations: pts.map((p, i) => ({ lat: p[0], lon: p[1], type: i === 0 || i === pts.length - 1 ? 'break' : 'through', minimum_reachability: 50 })) });
+    locations: pts.map((p, i) => ({ lat: p[0], lon: p[1], type: i === 0 || i === pts.length - 1 ? 'break' : 'through', minimum_reachability: 50, search_filter: { exclude_ferry: true } })) });
+  if (j.trip.summary.has_ferry) { const e = new Error('ferry'); e.status = 400; e.detail = 'ce parcours demanderait de prendre un bateau'; throw e; }
   return j.trip.legs.flatMap(l => decode6(l.shape));
+}
+
+// Nature du terrain autour de points, d'après le nombre de voies à moins de 150 m : de 0 (nature) à 1 (rues serrées), et 2 en mer ou loin de tout chemin.
+// Renvoie null si le service ne répond pas : les boucles se calculent alors sans cette aide.
+const LAND_MAX = 70, landCache = new Map();
+async function builtUp(pts) {
+  const key = p => p[0].toFixed(4) + ',' + p[1].toFixed(4), todo = [...new Map(pts.filter(p => !landCache.has(key(p))).map(p => [key(p), p])).values()];
+  try {
+    for (let k = 0; k < todo.length; k += LAND_MAX) {
+      const part = todo.slice(k, k + LAND_MAX);
+      const found = await valhalla('/locate', { costing: 'pedestrian', locations: part.map(p => ({ lat: p[0], lon: p[1], radius: 150, search_filter: { exclude_ferry: true } })) });
+      part.forEach((p, n) => {
+        const edges = found[n].edges || [], off = Math.min(...edges.map(e => hav(p, [e.correlated_lat, e.correlated_lon])));
+        landCache.set(key(p), off < 400 ? Math.min(1, new Set(edges.map(e => e.way_id)).size / 40) : 2);
+      });
+    }
+  } catch (_) { return null; }
+  return pts.map(p => landCache.get(key(p)));
+}
+const mean = a => a.reduce((n, v) => n + v, 0) / a.length;
+
+/** Déplace les points de passage tombés en mer ou en ville vers l'endroit le plus naturel des environs. */
+async function toNature(points, radius) {
+  const around = points.map(p => [p, ...[0.3, 0.6].flatMap(f => [0, 60, 120, 180, 240, 300].map(a => dest(p, a, radius * f)))]);
+  const land = await builtUp(around.flat());
+  if (!land) return points;
+  return around.map((list, k) => {
+    const cost = list.map((q, n) => land[k * list.length + n] + hav(points[k], q) / radius * 0.5);
+    return list[cost.indexOf(Math.min(...cost))];
+  });
+}
+
+/** Choisit n directions bien écartées, en laissant de côté celles qui mènent à la mer ou à la ville. */
+async function openAims(start, goal, n, first) {
+  const base = first ?? Math.random() * 360, all = Array.from({ length: 12 }, (_, k) => base + k * 30), radius = firstRadius(goal);
+  const rings = all.map(a => { const c = dest(start, a, radius); return [60, 105, 150, 180, 210, 255, 300].map(b => dest(c, a + 180 + b, radius)); });
+  const land = await builtUp(rings.flat());
+  if (!land) return Array.from({ length: n }, (_, k) => base + k * 360 / n);
+  // Un peu de hasard, pour ne pas proposer toujours les mêmes boucles.
+  const cost = rings.map((ring, k) => mean(land.slice(k * ring.length, (k + 1) * ring.length)) + Math.random() * 0.15), aims = first == null ? [] : [first];
+  while (aims.length < n) {
+    const free = all.map((a, k) => ({ a, c: cost[k] })).filter(x => aims.every(b => turn(((x.a % 360) + 360) % 360, ((b % 360) + 360) % 360) >= 59));
+    aims.push(free.sort((x, y) => x.c - y.c)[0].a);
+  }
+  return aims;
+}
+
+/** Écarte les départs situés en pleine ville ; un village, entouré de campagne, convient. S'il n'y a que la ville, garde les moins urbains. */
+async function outOfTown(cands) {
+  const spots = cands.map(c => [c.p, ...[0, 120, 240].map(a => dest(c.p, a, 1200))]), land = await builtUp(spots.flat());
+  if (!land) return cands;
+  const town = new Map(cands.map((c, k) => [c, mean(land.slice(k * 4, k * 4 + 4).map(v => Math.min(1, v)))]));
+  const good = cands.filter(c => town.get(c) < 0.6);
+  return good.length ? good : [...cands].sort((a, b) => town.get(a) - town.get(b)).slice(0, 3);
 }
 
 // Calcul sur sentiers : serveur public BRouter (brouter.de), sans compte, avec des profils qui fuient le goudron.
 const BROUTER = 'https://brouter.de/brouter';
-const BR_PROFILE = { vtt: { file: 'mtb' }, gravel: { file: 'gravel' }, rando: { file: 'hiking-mountain' }, route: { builtin: 'fastbike' } };
+const BR_PROFILE = { vtt: { file: 'mtb' }, gravel: { file: 'gravel' }, rando: { file: 'hiking-mountain' }, route: { builtin: 'fastbike', opts: '&profile:allow_ferries=0&profile:consider_town=1' } };
 const brIds = {};
 async function brProfile(type, force) {
   const p = BR_PROFILE[type];
@@ -724,38 +779,61 @@ async function brProfile(type, force) {
   if (brIds[type] && !force) return brIds[type];
   const text = await (await fetch(`profiles/${p.file}.brf`)).text();
   const j = await (await fetch(BROUTER + '/profile', { method: 'POST', body: text })).json();
-  if (j.error || !j.profileid) { const e = new Error('profil'); e.status = 400; e.detail = j.error; throw e; }
+  if (j.error || !j.profileid) throw new Error('profil refusé : ' + j.error);       // sans « status » : on passe au calculateur de secours
   return (brIds[type] = j.profileid);
 }
 // Les segments mis à part deviennent des zones « coûteuses » de 20 m de rayon : le calcul les contourne, sans jamais rester bloqué.
 async function brRoute(type, pts, avoid) {
   const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,40`).join('|');
-  const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson${nogos ? '&nogos=' + nogos : ''}`);
+  const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson${BR_PROFILE[type].opts || ''}${nogos ? '&nogos=' + nogos : ''}`);
   let r = await ask(await brProfile(type));
   if (!r.ok && !BR_PROFILE[type].builtin) {
     const txt = await r.clone().text();
     if (/profile/i.test(txt)) r = await ask(await brProfile(type, true));   // profil expiré côté serveur : on le renvoie
   }
-  if (!r.ok) { const e = new Error('brouter'); e.status = r.status; e.detail = (await r.text()).slice(0, 200); throw e; }
-  return (await r.json()).features[0].geometry.coordinates.map(c => [c[1], c[0], c[2]]);
+  for (const wait of [2000, 5000]) {                                         // serveur surchargé : un nouvel essai suffit en général
+    if (r.ok || !/watchdog/.test(await r.clone().text())) break;
+    await new Promise(ok => setTimeout(ok, wait)); r = await ask(await brProfile(type));
+  }
+  if (!r.ok) {
+    // Point de passage tombé sur un chemin sans issue vers le reste du réseau : on s'en passe.
+    const k = +(/target island detected for section (\d+)/.exec(await r.clone().text())?.[1] ?? NaN) + 1;
+    if (k > 0 && k < pts.length - 1 && pts.length > 4) return brRoute(type, pts.filter((_, n) => n !== k), avoid);
+    const e = new Error('brouter'); e.status = r.status; e.detail = (await r.text()).slice(0, 200); throw e;
+  }
+  const f = (await r.json()).features[0], [head, ...rows] = f.properties.messages || [[]], len = head.indexOf('Distance'), tags = head.indexOf('WayTags');
+  // Kilomètres parcourus dans une grande ville, d'après les étiquettes du calculateur.
+  const town = rows.reduce((n, m) => n + (/estimated_town_class=[1-6]/.test(m[tags]) ? +m[len] / 1000 : 0), 0);
+  return { town, coords: f.geometry.coordinates.map(c => [c[1], c[0], c[2]]) };
 }
 
 // Un segment est-il du côté voulu ? Sans direction choisie, tous conviennent.
 const inDir = (s, start, goal) => goal.dir == null || turn(bearing(start, s.pts[s.pts.length >> 1]), goal.dir) <= 60;
 
+const firstRadius = goal => goal.km * 1000 / (2 * Math.PI * 1.4);
+const townShare = l => (l.town || 0) / l.stats.km;
+const TOWN_MAX = 0.15;    // part de grande ville tolérée dans une boucle
+// Garde les boucles qui restent hors des villes ; s'il n'y en a aucune, les montre quand même, la moins urbaine d'abord, en le disant.
+function outside(loops) {
+  const good = loops.filter(l => townShare(l) <= TOWN_MAX);
+  if (good.length || !loops.length) return good;
+  S.loopNote = `${S.loopNote} Aucune boucle n'évite vraiment la ville depuis ce départ : essayez un départ plus loin du centre.`.trim();
+  return [...loops].sort((a, b) => townShare(a) - townShare(b));
+}
+
 // Une boucle = le départ et trois points répartis sur un cercle ; le rayon est ajusté pour approcher la durée ou la distance voulue.
 async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
-  let radius = goal.km * 1000 / (2 * Math.PI * 1.4), best = null, bestGap = Infinity;
+  let radius = firstRadius(goal), best = null, bestGap = Infinity;
   const reach = s => Math.min(...s.pts.map(p => hav(start, p))) / 1000;
   // Interdits dans les deux sens : contournés d'office. Dans un seul sens : seulement si la boucle les prend dans ce sens.
   let avoid = segsOf(type).filter(s => markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' && reach(s) < goal.km / 2);
   let liked = net ? segsOf(type).filter(s => mainMark(s) === 'like' && reach(s) < goal.km / 2.5 && inDir(s, start, goal)) : [];
   for (let pass = 0; pass < (goal.hours ? 3 : 2); pass++) {
-    const center = dest(start, toward, radius);
+    const center = dest(start, toward, radius), ring = await toNature([90, 180, 270].map(a => dest(center, toward + 180 + a, radius)), radius);
     // Les segments appréciés proches du cercle (deux au plus) remplacent le point de passage voisin ; on tourne dans le sens qui les enchaîne le mieux.
     // Ceux retenus au premier passage le restent quand le rayon est ajusté.
     const around = cw => {
-      const w = [1, 2, 3].map(k => dest(center, toward + 180 + (cw ? 90 : -90) * k, radius)), used = {}, kept = [];
+      const w = cw ? ring : [...ring].reverse(), used = {}, kept = [];
       const near = liked.map(s => { const mid = s.pts[s.pts.length >> 1], d = w.map(p => hav(p, mid)), k = d.indexOf(Math.min(...d)); return { s, k, d: d[k] }; }).filter(x => pass || x.d < radius * 1.3).sort((a, b) => a.d - b.d);
       for (const x of near) if (!used[x.k] && Object.keys(used).length < 2) {
         // Dans le sens apprécié ; si les deux le sont, celui qui prolonge le mieux le parcours.
@@ -782,8 +860,8 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
       way = mixed;
     }
     const trace = async () => {
-      const pts = [start, ...way, start], coords = engine === 'valhalla' ? await withHeights(await routeThrough(type, pts, avoid)) : await brRoute(type, pts, avoid);
-      return { type, knownParts, ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
+      const pts = [start, ...way, start], { coords, town } = engine === 'valhalla' ? { coords: await withHeights(await routeThrough(type, pts, avoid)) } : await brRoute(type, pts, avoid);
+      return { type, knownParts, town, ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
     };
     let loop;
     try { loop = await trace(); }
@@ -796,7 +874,7 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
       // Contournement impossible : la même boucle dans l'autre sens, sauf si elle suit un segment apprécié dans un sens précis.
       if (marksOf(loop).avoid >= 0.08 && !liked.length) { avoid = before; way = [...way].reverse(); await better(); }
     }
-    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + marksOf(loop).avoid / loop.stats.km * 3;
+    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + marksOf(loop).avoid / loop.stats.km * 3 + townShare(loop);
     if (miss < bestGap) { best = loop; bestGap = miss; }
     if (gap < (goal.hours ? 0.1 : 0.2)) break;
     radius *= Math.max(0.4, Math.min(2.5, 1 / ratio));
@@ -882,13 +960,19 @@ async function genAround(type, goal, fail) {
     const p = [t.pts[0][0], t.pts[0][1]];
     if (hav(S.pos, p) / 1000 <= R && !cands.some(c => hav(c.p, p) < 400)) cands.push({ p, label: `départ de « ${t.name} »`, known: true });
   }
-  const nKnown = cands.length;
+  let nKnown = cands.length;
   if (i.net !== 'known') {
     progress(0.02, `Recherche de parkings au bord des sentiers à moins de ${fr(R)} km…`, 0.2);
     for (const c of await trailheads(S.pos, R * 1000)) if (!cands.some(k => hav(k.p, c.p) < 400)) cands.push(c);
   }
   if (!cands.length) return fail(i.net === 'known' ? `Aucune de vos sorties ${TYPES[type].label} ne part à moins de ${fr(R)} km d'ici. Agrandissez le rayon ou choisissez « Mélange ».`
     : `Aucun point de départ trouvé à moins de ${fr(R)} km. Agrandissez le rayon, ou placez le départ à la main sur la carte.`);
+  // Parmi vos départs et les parkings les plus divers, seuls ceux hors des villes sont gardés.
+  if (i.net !== 'known') {
+    const mix = a => a.map(c => [Math.random(), c]).sort((x, y) => x[0] - y[0]).map(x => x[1]);
+    const kept = await outOfTown([...mix(cands.slice(0, nKnown)).slice(0, 20), ...mix(cands.slice(nKnown)).slice(0, 30)]);
+    cands.splice(0, cands.length, ...kept.filter(c => c.known), ...kept.filter(c => !c.known)); nKnown = kept.filter(c => c.known).length;
+  }
   // Trois départs : un premier au hasard (parmi vos départs connus s'il y en a), puis les plus éloignés les uns des autres.
   const picked = cands.splice(Math.floor(Math.random() * (nKnown || cands.length)), 1);
   while (picked.length < 3 && cands.length) {
@@ -905,14 +989,14 @@ async function genAround(type, goal, fail) {
       let l = null;
       if (i.net === 'known') {
         l = composeFor(net, nearest(net, d.p).node, type, goal)[0];
-      } else l = await makeLoop(type, d.p, goal, goal.dir ?? Math.random() * 360, n % 2 === 0, engine, mixNet);
+      } else l = await makeLoop(type, d.p, goal, goal.dir ?? (await openAims(d.p, goal, 1))[0], n % 2 === 0, engine, mixNet);
       if (l) { l.from = d.label; l.fromKm = hav(S.pos, d.p) / 1000; loops.push(l); }
     } catch (e) { lastErr = e; if (!e.status && engine === 'brouter') { engine = 'valhalla'; n--; } }
   }
   if (!loops.length && !lastErr && goal.dir != null) return fail(`Aucune boucle de cette longueur ne part vers ${dirName(goal.dir)} depuis ces départs. Essayez une autre direction ou agrandissez le rayon.`);
   if (!loops.length) return fail(lastErr && !lastErr.status ? 'Le service de calcul est injoignable. Vérifiez votre connexion.'
     : 'Aucune boucle de cette longueur n\'a pu être tracée depuis ces départs. Essayez une autre distance.');
-  S.loopEngine = engine; S.loopNote = ''; presentLoops(towardDir(loops, goal), goal);
+  S.loopEngine = engine; S.loopNote = ''; presentLoops(towardDir(outside(loops), goal), goal);
 }
 
 // Garde les boucles qui vont du côté voulu. S'il n'y en a aucune (mer, falaise, pas de chemin), on les montre quand même en le disant.
@@ -950,13 +1034,13 @@ async function genLoops() {
   // Première boucle orientée vers un segment apprécié s'il y en a un à portée, les deux autres dans d'autres directions.
   const targets = i.net === 'mix' ? segsOf(type).filter(s => mainMark(s) === 'like' && hav(start, s.pts[0]) / 1000 < goal.km / 3 && inDir(s, start, goal)) : [];
   const aim = targets.length && targets[Math.floor(Math.random() * targets.length)].pts[0];
-  const base = aim ? bearing(start, aim) : Math.random() * 360, ok = [];
-  // Direction choisie : trois essais en éventail, puis deux de plus si le relief a dévié des boucles.
-  const aims = goal.dir == null ? [0, 120, 240].map(a => base + a) : [0, -30, 30, -15, 15].map(a => goal.dir + a);
+  const ok = [];
+  // Trois essais (en éventail si une direction est choisie), puis un ou deux de plus si le relief ou la ville a gâché des boucles.
+  const aims = goal.dir == null ? await openAims(start, goal, 4, aim ? bearing(start, aim) : null) : [0, -30, 30, -15, 15].map(a => goal.dir + a);
   let lastErr = null, engine = 'brouter';
   for (let n = 0; n < aims.length; n++) {
-    if (n > 2 && ok.filter(l => offDir(l, goal.dir) <= DIR_MAX).length > 2) break;
-    progress(n / aims.length, n > 2 ? 'Encore un essai pour mieux suivre la direction choisie…' : `Boucle ${n + 1} sur 3 : recherche de sentiers pour environ ${goal.hours ? fmtDur(goal.hours * 3600) : fr(goal.km) + ' km'}…`, (n + 1) / aims.length);
+    if (n > 2 && ok.filter(l => offDir(l, goal.dir) <= DIR_MAX && townShare(l) <= TOWN_MAX).length > 2) break;
+    progress(n / aims.length, n > 2 ? 'Encore un essai pour une meilleure boucle…' : `Boucle ${n + 1} sur 3 : recherche de sentiers pour environ ${goal.hours ? fmtDur(goal.hours * 3600) : fr(goal.km) + ' km'}…`, (n + 1) / aims.length);
     try { ok.push(await makeLoop(type, start, goal, aims[n], n % 2 === 0, engine, mixNet)); }
     catch (e) {
       lastErr = e;
@@ -971,8 +1055,8 @@ async function genLoops() {
       : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.' + (e.detail ? ' (Réponse du service : ' + String(e.detail).trim().slice(0, 160) + ')' : '')
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
   }
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + marksScore(l) + dirScore(l, goal.dir) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
-  presentLoops(distinct(towardDir(ok.sort((a, b) => score(a) - score(b)), goal)).slice(0, 3), goal);
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + marksScore(l) + dirScore(l, goal.dir) + townShare(l) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
+  presentLoops(distinct(towardDir(outside(ok.sort((a, b) => score(a) - score(b))), goal)).slice(0, 3), goal);
 }
 
 async function saveLoop(n) {
@@ -1004,7 +1088,7 @@ function loopsHtml() {
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
       <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>
-      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${marksTags(l)}
+      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
     <p class="muted small" style="margin-top:8px">Durées sans les pauses, estimées d'après la distance, le dénivelé et votre rythme habituel en ${TYPES[S.loops[0].type].label}.</p>
@@ -1121,7 +1205,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.17 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.18 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
