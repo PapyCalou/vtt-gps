@@ -1104,6 +1104,8 @@ function viewSettings() {
     <button class="btn primary block" id="garmin-btn" data-act="garmin"${S.garmin.busy ? ' disabled' : ''}>Récupérer mes sorties Garmin</button>
     <p class="small" id="garmin-msg" role="status" style="margin:8px 0">${esc(S.garmin.msg)}</p>
     <div class="row">${GARMIN_LINKS.map(([label, url]) => `<a class="btn" href="${url}" target="_blank" rel="noopener">${label} ↗</a>`).join('')}</div>
+    ${g.owner && g.repo ? `<p class="muted small" style="margin-top:12px">Le transfert des activités Garmin se fait sur votre compte GitHub. Vous pouvez y suivre chaque passage ou en lancer un avec « Run workflow ».</p>
+    <a class="btn" href="https://github.com/${encodeURIComponent(g.owner)}/${encodeURIComponent(g.repo)}/actions/workflows/garmin.yml" target="_blank" rel="noopener">Transfert Garmin sur GitHub ↗</a>` : ''}
   </div>
   <h2>Synchronisation entre iPhone et Mac</h2>
   <div class="box">
@@ -1119,7 +1121,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.16 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.17 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
