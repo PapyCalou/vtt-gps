@@ -123,3 +123,18 @@ export async function syncNow(cfg, L) {
   if (stamp(merged) !== stamp(remote)) await put(cfg, 'segments.json', { v: 1, segs: merged }, sf && sf.sha, 'Segments appréciés et mis à part');
   return out;
 }
+
+/* ---------- Récupération Garmin à la demande ---------- */
+
+// L'application dépose garmin/demande.json : ce dépôt lance la récupération sur GitHub, qui répond dans garmin/reponse.json.
+// La clé de synchronisation suffit, sans droit supplémentaire.
+export async function askGarmin(cfg) {
+  const cur = await gh(cfg, 'GET', 'garmin/demande.json'), id = Date.now();
+  await put(cfg, 'garmin/demande.json', { id }, cur && cur.sha, 'Demande de récupération Garmin');
+  return id;
+}
+/** Réponse à la demande : { id, ok, ajoutees, restantes, erreurs, message }, ou null tant que la récupération n'est pas finie. */
+export async function garminAnswer(cfg, id) {
+  const f = await gh(cfg, 'GET', 'garmin/reponse.json'), r = f && JSON.parse(b64d(f.content));
+  return r && r.id >= id ? r : null;
+}

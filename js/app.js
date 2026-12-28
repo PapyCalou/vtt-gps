@@ -2,7 +2,7 @@ import { TYPES, LEVELS, analyse, difficulty, estimate, fmtDur, hav, cumKm, beari
 import { MARKS, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
 import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
-import { syncNow } from './sync.js';
+import { syncNow, askGarmin, garminAnswer } from './sync.js';
 import { buildNetwork, nearest, composeLoops, along, markScore } from './network.js';
 import { loadRegions, placeOf } from './regions.js';
 
@@ -17,6 +17,7 @@ const NO_FILTER = { type: '', year: '', month: '', country: '', region: '', sect
 const S = {
   tracks: [], bikes: [],
   segs: [], segEdit: null, segList: false, segFit: null,
+  garmin: { msg: '', busy: false },
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
   tab: 'sorties', sel: null, editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
@@ -359,7 +360,39 @@ async function doSync(silent) {
     S.settings.lastSync = Date.now(); await saveSettings();
     S.syncMsg = `Synchronisé : ${r.down} reçue${r.down > 1 ? 's' : ''}, ${r.up} envoyée${r.up > 1 ? 's' : ''}, ${r.del} supprimée${r.del > 1 ? 's' : ''}.`;
     if (!silent || r.down || r.del || r.segs) render(!!r.down && !S.segEdit);
-  } catch (e) { S.syncMsg = 'Échec : ' + e.message; if (!silent) render(); }
+    return true;
+  } catch (e) { S.syncMsg = 'Échec : ' + e.message; if (!silent) render(); return false; }
+}
+
+// Sans tout redessiner : une saisie peut être en cours dans les réglages.
+function garminState(msg, busy) {
+  S.garmin = { msg, busy };
+  const p = $('#garmin-msg'), b = $('#garmin-btn');
+  if (p) p.textContent = msg;
+  if (b) b.disabled = busy;
+}
+async function fetchGarmin() {
+  const g = S.settings.gh;
+  if (S.garmin.busy) return;
+  if (!g.owner || !g.repo || !g.token) return garminState('Renseignez d\'abord le compte, le dépôt et la clé dans « Synchronisation », plus bas.', false);
+  garminState('Demande envoyée à Garmin…', true);
+  try {
+    const id = await askGarmin(g), end = Date.now() + 10 * 60000;
+    garminState('Récupération en cours. Comptez une à cinq minutes, vous pouvez continuer à utiliser l\'application.', true);
+    let r = null;
+    while (!r && Date.now() < end) {
+      await new Promise(ok => setTimeout(ok, 10000));
+      try { r = await garminAnswer(g, id); } catch (e) { if (e.status) throw e; }   // réseau coupé un instant : réessayer
+    }
+    if (!r) return garminState('Garmin n\'a pas encore répondu. Les sorties arriveront à une prochaine synchronisation.', false);
+    if (!r.ok) return garminState('Échec de la récupération : ' + r.message, false);
+    const synced = await doSync(true), n = r.ajoutees, many = n > 1 ? 's' : '';
+    garminState((n ? `${n} nouvelle${many} sortie${many} récupérée${many}.` : 'Aucune nouvelle sortie à vélo dans Garmin.')
+      + (r.restantes ? ` Il en reste ${r.restantes} à récupérer\u00a0: touchez de nouveau le bouton.` : '')
+      + (r.erreurs ? ` ${r.erreurs} activité${r.erreurs > 1 ? 's' : ''} illisible${r.erreurs > 1 ? 's' : ''}.` : '')
+      + (synced ? '' : ' La synchronisation a échoué : touchez « Synchroniser maintenant ».'), false);
+    toast(S.garmin.msg);
+  } catch (e) { garminState('Échec : ' + e.message, false); }
 }
 
 /* ---------- Vues ---------- */
@@ -1057,9 +1090,21 @@ function viewBikeForm() {
     <button class="btn" data-act="addmaint">Ajouter au carnet</button></div>`}`;
 }
 
+const GARMIN_LINKS = [
+  ['Garmin Connect', 'https://connect.garmin.com/modern/'],
+  ['Mes activités', 'https://connect.garmin.com/modern/activities'],
+  ['Mes parcours', 'https://connect.garmin.com/modern/courses'],
+];
 function viewSettings() {
   const g = S.settings.gh;
   return `<div class="ph"><h1>Réglages</h1></div>
+  <h2>Garmin</h2>
+  <div class="box">
+    <p class="muted small">Vos sorties à vélo arrivent de Garmin toutes seules, plusieurs fois par jour. Pour ne pas attendre, récupérez-les maintenant.</p>
+    <button class="btn primary block" id="garmin-btn" data-act="garmin"${S.garmin.busy ? ' disabled' : ''}>Récupérer mes sorties Garmin</button>
+    <p class="small" id="garmin-msg" role="status" style="margin:8px 0">${esc(S.garmin.msg)}</p>
+    <div class="row">${GARMIN_LINKS.map(([label, url]) => `<a class="btn" href="${url}" target="_blank" rel="noopener">${label} ↗</a>`).join('')}</div>
+  </div>
   <h2>Synchronisation entre iPhone et Mac</h2>
   <div class="box">
     <p class="muted small">Vos sorties et vos vélos sont enregistrés sur cet appareil. Pour les retrouver sur vos autres appareils, indiquez un dépôt GitHub <b>privé</b> et une clé d'accès personnelle limitée à ce dépôt.</p>
@@ -1074,7 +1119,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.15 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.16 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -1196,6 +1241,7 @@ const ACTIONS = {
     (b.maint ||= []).push({ id: uid(), label, date }); await saveBikes(); render();
   },
   delmaint: async el => { const b = S.bikes.find(x => x.id === S.editBike); b.maint = b.maint.filter(m => m.id !== el.dataset.id); await saveBikes(); render(); },
+  garmin: () => fetchGarmin(),
   sync: () => doSync(false),
   backup,
   restore: () => $('#restore').click(),
