@@ -2,6 +2,7 @@
 // puis des boucles sont composées en enchaînant des tronçons de sorties différentes.
 
 import { indexSegments, segmentsAt } from './segments.js';
+import { bearing, turn } from './geo.js';
 
 const CELL = 18;          // taille d'une maille en mètres : deux passages à moins de ~18 m sont le même chemin
 const STEP = 15;          // pas de rééchantillonnage des traces en mètres
@@ -166,12 +167,14 @@ function pathEdges(net, tree, target) {
 export const markScore = (like, avoid) => avoid * 3 - Math.min(like, 0.4) * 0.8;
 
 /**
- * Compose des boucles d'environ `meters` mètres au départ du nœud `start`.
+ * Compose des boucles d'environ `meters` mètres au départ du nœud `start`, du côté `dir` (degrés depuis le nord) s'il est donné.
  * Renvoie [{ coords: [[lat, lon, ele]], length, overlap }] triées de la meilleure à la moins bonne.
  */
-export function composeLoops(net, start, meters, tries = 24) {
+export function composeLoops(net, start, meters, dir = null, tries = 24) {
+  // Les deux points de passage de la boucle sont pris dans un secteur de part et d'autre de la direction voulue.
+  const home = [net.lat[start], net.lon[start]], side = n => dir == null || turn(bearing(home, [net.lat[n], net.lon[n]]), dir) <= 60;
   const base = dijkstra(net, start, null), cands = [];
-  for (let n = 0; n < net.N; n++) if (isFinite(base.dist[n]) && base.real[n] > 0.2 * meters && base.real[n] < 0.45 * meters) cands.push(n);
+  for (let n = 0; n < net.N; n++) if (isFinite(base.dist[n]) && base.real[n] > 0.2 * meters && base.real[n] < 0.45 * meters && side(n)) cands.push(n);
   if (!cands.length) return [];
   // Un essai sur deux vise la sortie d'un tronçon apprécié, s'il y en a à bonne distance.
   const isCand = new Uint8Array(net.N), liked = []; for (const n of cands) isCand[n] = 1;
@@ -187,7 +190,7 @@ export function composeLoops(net, start, meters, tries = 24) {
     let B = -1, bs = Infinity;
     for (let k = 0; k < 400; k++) {
       const n = Math.floor(Math.random() * net.N);
-      if (!isFinite(tA.dist[n]) || !isFinite(base.dist[n]) || !(tA.real[n] > 0.15 * meters) || !(base.real[n] > 0.15 * meters)) continue;
+      if (!isFinite(tA.dist[n]) || !isFinite(base.dist[n]) || !(tA.real[n] > 0.15 * meters) || !(base.real[n] > 0.15 * meters) || !side(n)) continue;
       const s = Math.abs(tA.real[n] + base.real[n] - rest) + (net.skip[n] ? meters : 0);
       if (s < bs) { bs = s; B = n; }
     }

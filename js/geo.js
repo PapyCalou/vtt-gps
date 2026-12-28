@@ -24,6 +24,24 @@ export function hav(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
+/** Cap de a vers b, en degrés depuis le nord (0 à 360). */
+export function bearing(a, b) {
+  return (Math.atan2((b[1] - a[1]) * Math.cos(a[0] * rad), b[0] - a[0]) / rad + 360) % 360;
+}
+
+/** Écart entre deux caps, de 0 à 180 degrés. */
+export const turn = (a, b) => Math.abs((a - b + 540) % 360 - 180);
+
+/** Direction générale d'un parcours : cap du départ vers son centre, chaque portion comptant selon sa longueur. */
+export function heading(pts) {
+  let la = 0, lo = 0, sum = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], d = hav(a, b);
+    la += (a[0] + b[0]) / 2 * d; lo += (a[1] + b[1]) / 2 * d; sum += d;
+  }
+  return sum ? bearing(pts[0], [la / sum, lo / sum]) : 0;
+}
+
 /** Douglas-Peucker en mètres ; renvoie les indices conservés. */
 function simplifyIdx(raw, tol) {
   const lat0 = raw[0].lat, kx = 111320 * Math.cos(lat0 * rad), ky = 110540;
