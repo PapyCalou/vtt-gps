@@ -783,8 +783,13 @@ async function brProfile(type, force) {
   return (brIds[type] = j.profileid);
 }
 // Les segments mis à part deviennent des zones « coûteuses » de 20 m de rayon : le calcul les contourne, sans jamais rester bloqué.
-async function brRoute(type, pts, avoid) {
-  const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,40`).join('|');
+// Nature d'une voie d'après ses étiquettes OpenStreetMap : goudron ou non, rue de village ou non.
+const SOFT = /surface=(unpaved|gravel|fine_gravel|ground|dirt|earth|grass|compacted|sand|pebblestone|mud|rock|wood)|tracktype=grade[2-5]/;
+const isPaved = t => !SOFT.test(t) && (/surface=(asphalt|paved|concrete|paving_stones|sett|cobblestone)/.test(t) || /highway=(residential|living_street|unclassified|tertiary|secondary|primary|trunk|service|pedestrian)/.test(t));
+const isStreet = t => /highway=(residential|living_street|pedestrian)/.test(t) && !SOFT.test(t);
+async function brRoute(type, pts, avoid, shun = []) {
+  // Rues de village à contourner : zones « coûteuses » de 70 m de rayon, que le calcul évite s'il existe un autre chemin.
+  const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,40`).concat(shun.map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},70,40`)).join('|');
   const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson${BR_PROFILE[type].opts || ''}${nogos ? '&nogos=' + nogos : ''}`);
   let r = await ask(await brProfile(type));
   if (!r.ok && !BR_PROFILE[type].builtin) {
@@ -804,7 +809,18 @@ async function brRoute(type, pts, avoid) {
   const f = (await r.json()).features[0], [head, ...rows] = f.properties.messages || [[]], len = head.indexOf('Distance'), tags = head.indexOf('WayTags');
   // Kilomètres parcourus dans une grande ville, d'après les étiquettes du calculateur.
   const town = rows.reduce((n, m) => n + (/estimated_town_class=[1-6]/.test(m[tags]) ? +m[len] / 1000 : 0), 0);
-  return { town, coords: f.geometry.coordinates.map(c => [c[1], c[0], c[2]]) };
+  // Kilomètres de goudron, et position des rues de village situées à plus de 600 m du départ (celles du départ sont inévitables).
+  const lon = head.indexOf('Longitude'), lat = head.indexOf('Latitude'), streets = [];
+  let road = 0, since = 1e9;
+  for (const m of rows) {
+    const t = m[tags] || '', d = +m[len] || 0;
+    if (isPaved(t)) road += d / 1000;
+    if (!isStreet(t) || lon < 0) { since = 1e9; continue; }
+    const p = [+m[lat] / 1e6, +m[lon] / 1e6];
+    since += d;
+    if (since >= 110 && hav(p, pts[0]) > 600) { streets.push(p); since = 0; }
+  }
+  return { town, road, streets, coords: f.geometry.coordinates.map(c => [c[1], c[0], c[2]]) };
 }
 
 // Un segment est-il du côté voulu ? Sans direction choisie, tous conviennent.
@@ -812,6 +828,7 @@ const inDir = (s, start, goal) => goal.dir == null || turn(bearing(start, s.pts[
 
 const firstRadius = goal => goal.km * 1000 / (2 * Math.PI * 1.4);
 const townShare = l => (l.town || 0) / l.stats.km;
+const roadShare = l => (l.road || 0) / l.stats.km;      // part de goudron (0 si le calculateur de secours ne la donne pas)
 const TOWN_MAX = 0.15;    // part de grande ville tolérée dans une boucle
 // Garde les boucles qui restent hors des villes ; s'il n'y en a aucune, les montre quand même, la moins urbaine d'abord, en le disant.
 function outside(loops) {
@@ -859,9 +876,9 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
       }
       way = mixed;
     }
-    const trace = async () => {
-      const pts = [start, ...way, start], { coords, town } = engine === 'valhalla' ? { coords: await withHeights(await routeThrough(type, pts, avoid)) } : await brRoute(type, pts, avoid);
-      return { type, knownParts, town, ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
+    const trace = async (shun = []) => {
+      const pts = [start, ...way, start], { coords, town, road, streets } = engine === 'valhalla' ? { coords: await withHeights(await routeThrough(type, pts, avoid)) } : await brRoute(type, pts, avoid, shun);
+      return { type, knownParts, town, road, streets, ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
     };
     let loop;
     try { loop = await trace(); }
@@ -874,7 +891,14 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
       // Contournement impossible : la même boucle dans l'autre sens, sauf si elle suit un segment apprécié dans un sens précis.
       if (marksOf(loop).avoid >= 0.08 && !liked.length) { avoid = before; way = [...way].reverse(); await better(); }
     }
-    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + marksOf(loop).avoid / loop.stats.km * 3 + townShare(loop);
+    // La boucle traverse un village par ses rues : second calcul en les contournant, gardé s'il y a nettement moins de goudron sans trop changer la longueur.
+    if (type !== 'route' && loop.streets && loop.streets.length >= 3) {
+      try {
+        const other = await trace(loop.streets.slice(0, 40));
+        if (roadShare(other) < roadShare(loop) - 0.03 && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15 && marksOf(other).avoid <= marksOf(loop).avoid + 0.05) loop = other;
+      } catch (_) { /* la boucle d'origine reste valable */ }
+    }
+    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + marksOf(loop).avoid / loop.stats.km * 3 + townShare(loop) + (type === 'route' ? 0 : roadShare(loop) * 0.6);
     if (miss < bestGap) { best = loop; bestGap = miss; }
     if (gap < (goal.hours ? 0.1 : 0.2)) break;
     radius *= Math.max(0.4, Math.min(2.5, 1 / ratio));
@@ -1055,7 +1079,7 @@ async function genLoops() {
       : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.' + (e.detail ? ' (Réponse du service : ' + String(e.detail).trim().slice(0, 160) + ')' : '')
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
   }
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + marksScore(l) + dirScore(l, goal.dir) + townShare(l) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + marksScore(l) + dirScore(l, goal.dir) + townShare(l) + (type === 'route' ? 0 : roadShare(l) * 0.6) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
   presentLoops(distinct(towardDir(outside(ok.sort((a, b) => score(a) - score(b))), goal)).slice(0, 3), goal);
 }
 
@@ -1088,7 +1112,7 @@ function loopsHtml() {
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
       <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>
-      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
+      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.known && l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % en aller-retour</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
     <p class="muted small" style="margin-top:8px">Durées sans les pauses, estimées d'après la distance, le dénivelé et votre rythme habituel en ${TYPES[S.loops[0].type].label}.</p>
@@ -1205,7 +1229,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.18 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.19 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {

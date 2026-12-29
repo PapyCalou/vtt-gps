@@ -17,13 +17,13 @@
   assign   iswet                  0 # 0 as default, *) flag for weather conditions
   assign   turnInstructionMode  = 1 # 0=none, 1=auto-choose, 2=locus-style, 3=osmand-style
   assign   cycleroutes_pref       0.2 # also CRP *)  costfactor penalty for not being cycleroute
-  assign   MTB_factor             0.0 # default 0.0, *)
+  assign   MTB_factor             1.0 # VTT-GPS : préférence marquée pour les sentiers et pistes non revêtus (default 0.0, *)
   assign   smallpaved_factor      -0.5 # default 0.0, *)
   assign   avoid_unsafe           0 # 0 as default, gives penalty to mainroad without bike friendly status.
   assign   hills                  0 # 1=default / 0=BRouter default/ 1=+ penalty for uphills >3.0%/ 2=velomobile-like avoiding slopes, 3= simulates ascend/length time equiv.
                                     # 4=valley mode, 5=No-Flats mode
   assign   isbike_for_mainroads   true # default=true / if false then bike friendly tag hints for mainroads are ignored, keeping their high penalties. v2.5.20
-  assign   path_preference        20.0 # 20.0 as default, the bigger it is the bigger it penalizes nonpath ways a/o paved ways
+  assign   path_preference        30.0 # VTT-GPS : 30 au lieu de 20.0 as default, the bigger it is the bigger it penalizes nonpath ways a/o paved ways
 
   assign use_proposed_cycleroutes = false  # %use_proposed_cycleroutes% | Set to true to consider proposed and regular cycleroutes as equals | boolean
 
