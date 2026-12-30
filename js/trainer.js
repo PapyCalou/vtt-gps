@@ -1,7 +1,8 @@
 // Séances de home trainer : lues dans seances.json (résumés Garmin, sans trace GPS), regroupées par semaine, mois ou hiver.
 // Champs : id, d (début), n (nom), s (secondes), km, dp, w / wn / wx / w20 (puissance moyenne, normalisée, max, sur 20 min), fc / fx (cœur moyen, max), c (cadence), kcal, z (Zwift).
 
-export const VIEWS = { sem: '12 dernières semaines', mois: '12 derniers mois', hiver: 'Par hiver' };
+export const VIEWS = { sem: '12 dernières semaines', mois: '12 derniers mois', hiver: 'Par hiver', an: 'Par année' };
+export const yearsOf = list => [...new Set(list.map(s => s.d.slice(0, 4)))].sort().reverse();
 
 const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const dm = d => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
@@ -23,7 +24,7 @@ export function totals(list) {
   };
 }
 
-/** Périodes de la vue, de la plus ancienne à la plus récente : { from, to (exclu), short, label, list, tot }. */
+/** Périodes de la vue (une clé de VIEWS, ou une année « 2025 » découpée en mois), de la plus ancienne à la plus récente : { from, to (exclu), short, label, list, tot }. */
 export function periods(list, view, now = new Date()) {
   const out = [], y = now.getFullYear(), m = now.getMonth(), add = (a, b, short, label) => out.push({ from: iso(a), to: iso(b), short, label });
   if (view === 'sem') {
@@ -32,10 +33,13 @@ export function periods(list, view, now = new Date()) {
       const a = new Date(monday); a.setDate(a.getDate() - 7 * i); const b = new Date(a); b.setDate(b.getDate() + 7);
       add(a, b, `${a.getDate()}/${a.getMonth() + 1}`, `Semaine du ${dm(a)}`);
     }
-  } else if (view === 'mois') {
+  } else if (view === 'an') {
+    for (let a = +(yearsOf(list).pop() || y); a <= y; a++) add(new Date(a, 0, 1), new Date(a + 1, 0, 1), String(a), `Année ${a}`);
+  } else if (view !== 'hiver') {
+    const [ly, lm] = view === 'mois' ? [y, m] : [+view, 11];
     for (let i = 11; i >= 0; i--) {
-      const a = new Date(y, m - i, 1);
-      add(a, new Date(y, m - i + 1, 1), a.toLocaleDateString('fr-FR', { month: 'narrow' }).toUpperCase(), a.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }));
+      const a = new Date(ly, lm - i, 1);
+      add(a, new Date(ly, lm - i + 1, 1), a.toLocaleDateString('fr-FR', { month: 'narrow' }).toUpperCase(), a.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }));
     }
   } else {
     const winter = d => +d.slice(0, 4) - (+d.slice(5, 7) < 10 ? 1 : 0), last = m >= 9 ? y : y - 1;

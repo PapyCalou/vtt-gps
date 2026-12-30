@@ -5,7 +5,7 @@ import * as db from './db.js';
 import { syncNow, askGarmin, garminAnswer } from './sync.js';
 import { buildNetwork, nearest, composeLoops, along, markScore } from './network.js';
 import { trimSpurs, overlapOf } from './spurs.js';
-import { VIEWS, periods, totals, chart } from './trainer.js';
+import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { loadRegions, placeOf } from './regions.js';
 
 const $ = s => document.querySelector(s);
@@ -19,7 +19,7 @@ const NO_FILTER = { type: '', year: '', month: '', country: '', region: '', sect
 const S = {
   tracks: [], bikes: [],
   segs: [], segEdit: null, segList: false, segFit: null,
-  ht: [], htSha: null, htOpen: false, htView: 'mois', htMax: 20,
+  ht: [], htSha: null, htOpen: false, htView: 'mois', htYear: '', htMax: 20,
   garmin: { msg: '', busy: false },
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
   tab: 'sorties', sel: null, editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
@@ -1234,23 +1234,27 @@ function sessionHtml(s) {
     ${more.length ? `<dl>${more.map(([v, l, u]) => `<div><dt>${l}</dt><dd>${fr(v)} ${u}</dd></div>`).join('')}</dl>` : '<p class="muted small">Pas d\'autre mesure pour cette séance.</p>'}</details></li>`;
 }
 function viewTrainer() {
-  const ps = periods(S.ht, S.htView), list = ps.flatMap(p => p.list), k = totals(list), bike = S.bikes.find(b => b.id === S.settings.defaults.ht), shown = S.ht.slice(0, S.htMax);
+  // Une année choisie s'applique à toute la page : totaux, graphiques, chiffres et liste.
+  const years = yearsOf(S.ht); if (!years.includes(S.htYear)) S.htYear = '';
+  const all = S.htYear ? S.ht.filter(s => s.d.startsWith(S.htYear)) : S.ht;
+  const ps = periods(S.ht, S.htYear || S.htView), list = ps.flatMap(p => p.list), k = totals(list), bike = S.bikes.find(b => b.id === S.settings.defaults.ht), shown = all.slice(0, S.htMax);
   const tile = (v, l) => `<div><b>${v}</b><span>${l}</span></div>`;
   return `<button class="back" data-act="htback">‹ Toutes les sorties</button>
-  <div class="ph"><h1>Home trainer</h1><span class="count">${plural(S.ht.length, 'séance')}</span></div>
+  <div class="ph"><h1>Home trainer</h1><span class="count">${plural(all.length, 'séance')}</span></div>
   ${bike ? '' : `<div class="box ask"><p><b>Quel vélo utilisez-vous sur le home trainer ?</b></p><p class="muted small">Les kilomètres de vos séances seront comptés sur sa fiche.</p>${S.bikes.length ? htBikeField() : ''}<button class="btn" data-act="htbike">Ajouter un vélo de home trainer</button></div>`}
-  <div class="chips">${Object.entries(VIEWS).map(([v, l]) => `<button class="chip favchip" data-act="htview" data-v="${v}" aria-pressed="${S.htView === v}">${l}</button>`).join('')}</div>
+  <div class="field"><label for="ht-year">Année</label>${sel('data-hty', S.htYear, [['', 'Toutes les années'], ...years.map(y => [y, y])], 'ht-year')}</div>
+  <div class="chips">${Object.entries(VIEWS).map(([v, l]) => `<button class="chip favchip" data-act="htview" data-v="${v}" aria-pressed="${!S.htYear && S.htView === v}">${l}</button>`).join('')}</div>
   <div class="stats">${tile(fr(k.n), k.n > 1 ? 'Séances' : 'Séance')}${tile(fmtDur(k.s), 'Durée')}${tile(fr(k.km), 'Kilomètres virtuels')}${tile(k.w ? fr(k.w) + ' W' : '—', 'Puissance moyenne')}${tile(k.fc ? fr(k.fc) + ' bpm' : '—', 'Cœur moyen')}${tile(fr(k.c), 'Cadence moyenne (tr/min)')}</div>
-  ${S.htView === 'hiver' ? '<p class="muted small">Un hiver va du 1er octobre au 31 mars. Les séances d\'été ne sont pas comptées ici.</p>' : ''}
+  ${!S.htYear && S.htView === 'hiver' ? '<p class="muted small">Un hiver va du 1er octobre au 31 mars. Les séances d\'été ne sont pas comptées ici.</p>' : ''}
   <div class="box">${chart(ps, t => t.s / 3600, { kind: 'bar', title: 'Heures', fmt: v => fmtDur(v * 3600) })}
   ${chart(ps, t => t.w, { kind: 'line', title: 'Puissance moyenne (W)', fmt: v => fr(v) + ' W' })}
   ${chart(ps, t => t.fc, { kind: 'line', title: 'Cœur moyen (bpm)', fmt: v => fr(v) + ' bpm' })}
   ${chart(ps, t => t.wb, { kind: 'line', title: 'Watts par battement', fmt: v => fr(v, 2) })}
   <p class="muted small">Watts par battement : la puissance divisée par la fréquence cardiaque. Quand elle monte sur plusieurs mois, c'est en général bon signe. Une séance d'intensité ne se compare pas à une séance tranquille.</p>
   <details class="htt"><summary>Voir les chiffres</summary><table><thead><tr><th>Période</th><th>Séances</th><th>Durée</th><th>km</th><th>W</th><th>bpm</th></tr></thead><tbody>${ps.slice().reverse().map(p => `<tr><td>${p.label}</td><td>${p.tot.n}</td><td>${p.tot.n ? fmtDur(p.tot.s) : '—'}</td><td>${fr(p.tot.km)}</td><td>${fr(p.tot.w)}</td><td>${fr(p.tot.fc)}</td></tr>`).join('')}</tbody></table></details></div>
-  <h2>Toutes les séances</h2>
+  <h2>${S.htYear ? `Séances de ${S.htYear}` : 'Toutes les séances'}</h2>
   <ul class="cards">${shown.map(sessionHtml).join('')}</ul>
-  ${S.ht.length > shown.length ? '<p style="margin-top:8px"><button class="btn block" data-act="htmore">Voir plus de séances</button></p>' : ''}`;
+  ${all.length > shown.length ? '<p style="margin-top:8px"><button class="btn block" data-act="htmore">Voir plus de séances</button></p>' : ''}`;
 }
 
 const GARMIN_LINKS = [
@@ -1284,7 +1288,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.22 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.23 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -1328,7 +1332,7 @@ const ACTIONS = {
   },
   ht: () => { S.tab = 'sorties'; S.sel = S.editBike = null; S.segList = false; S.htOpen = true; S.htMax = 20; render(true); },
   htback: () => { S.htOpen = false; render(true); },
-  htview: el => { S.htView = el.dataset.v; render(); },
+  htview: el => { S.htView = el.dataset.v; S.htYear = ''; S.htMax = 20; render(); },
   htmore: () => { S.htMax += 40; render(); },
   htbike: () => { S.htOpen = false; S.tab = 'velos'; S.editBike = 'new'; S.newBikeType = 'ht'; render(true); },
   segs: () => { S.segList = true; render(true); },
@@ -1449,6 +1453,7 @@ document.addEventListener('change', async e => {
   const el = e.target, d = el.dataset;
   if (el.id === 'file') { const files = [...el.files]; el.value = ''; return importFiles(files); }
   if (el.id === 'restore') { const f = el.files[0]; el.value = ''; return f && restore(f); }
+  if (d.hty != null) { S.htYear = el.value; S.htMax = 20; return render(); }
   if (d.f) { setFilter(d.f, el.value); render(true); if (d.f === 'near' && el.value) locate(true); return; }
   if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir') render(); return; }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
