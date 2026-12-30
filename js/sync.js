@@ -69,7 +69,7 @@ async function putMany(cfg, files, message) {
 }
 
 /**
- * L = { tracks, bikes, bikesAt, defaults, tombs, segs, htSha, setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs) }
+ * L = { tracks, bikes, bikesAt, defaults, tombs, segs, htSha, first (jamais synchronisé), setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs) }
  * Renvoie { down, up, del, segs } (segs : des segments ont été reçus).
  */
 export async function syncNow(cfg, L) {
@@ -111,7 +111,12 @@ export async function syncNow(cfg, L) {
     idx.tracks[t.id] = { u, sha }; dirty = true; out.up++;
   }
   // 4. Vélos et vélos par défaut : la version la plus récente l'emporte.
-  if ((idx.bikesAt || 0) > (L.bikesAt || 0)) await L.setBikes(idx.bikes || [], idx.bikesAt, idx.defaults || {});
+  // Appareil jamais synchronisé : ses vélos s'ajoutent à ceux de GitHub, ils ne les remplacent pas.
+  const bikes = idx.bikes || [], extra = L.first && bikes.length ? L.bikes.filter(b => !bikes.some(x => x.id === b.id)) : [];
+  if (L.first && bikes.length) {
+    if (extra.length) { idx.bikes = bikes.concat(extra); idx.defaults = { ...L.defaults, ...idx.defaults }; idx.bikesAt = Date.now(); dirty = true; }
+    await L.setBikes(idx.bikes, idx.bikesAt || 0, idx.defaults || {});
+  } else if ((idx.bikesAt || 0) > (L.bikesAt || 0)) await L.setBikes(idx.bikes || [], idx.bikesAt, idx.defaults || {});
   else if ((L.bikesAt || 0) > (idx.bikesAt || 0)) { idx.bikes = L.bikes; idx.bikesAt = L.bikesAt; idx.defaults = L.defaults; dirty = true; }
 
   if (dirty) await put(cfg, 'index.json', idx, file && file.sha, 'Mise à jour de la bibliothèque');

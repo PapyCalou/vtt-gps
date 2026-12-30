@@ -357,7 +357,7 @@ async function doSync(silent) {
   S.syncMsg = 'Synchronisation en cours…'; if (!silent) render();
   try {
     const r = await syncNow(g, {
-      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs, htSha: S.htSha,
+      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs, htSha: S.htSha, first: !S.settings.lastSync,
       putTrack: t => db.putTrack(t), delTrack: id => db.delTrack(id),
       setBikes: async (b, at, def) => { S.bikes = b; S.settings.bikesAt = at; S.settings.defaults = def; await db.setKV('bikes', b); },
       setSegs: async remote => { S.segs = mergeSegments(S.segs, remote); await db.setKV('segs', S.segs); },
@@ -1159,7 +1159,7 @@ function viewBikes() {
       <span class="ttl">${esc(b.name)}</span><span class="sub">${bikeKind(b).label}${[b.brand, b.model, b.year].filter(Boolean).length ? ' · ' + esc([b.brand, b.model, b.year].filter(Boolean).join(' ')) : ''}</span>
       <span class="nums"><span><b>${fr(k.km)}</b> km</span>${k.n || !k.ht.length ? `<span><b>${fr(k.dp)}</b> m D+</span><span><b>${k.n}</b> sortie${k.n > 1 ? 's' : ''}</span>` : ''}${k.ht.length ? `<span><b>${k.ht.length}</b> séance${k.ht.length > 1 ? 's' : ''}</span>` : ''}</span>
       <span class="foot">${def.map(l => `<span class="tag">Par défaut en ${l}</span>`).join('')}</span></button></li>`; }).join('')}</ul>`
-    : `<div class="empty"><p><b>Aucun vélo enregistré.</b></p><p class="muted">Créez une fiche par vélo, puis choisissez celui utilisé par défaut pour chaque pratique.</p></div>`}
+    : `<div class="empty"><p><b>Aucun vélo enregistré.</b></p>${S.settings.lastSync || S.settings.gh.token ? '' : '<p class="muted">Vous avez déjà des vélos sur un autre appareil ? Renseignez d\'abord la synchronisation dans « Réglages » : ils arriveront ici.</p>'}<p class="muted">Créez une fiche par vélo, puis choisissez celui utilisé par défaut pour chaque pratique.</p></div>`}
   <h2>Vélo par défaut</h2>
   <div class="box">${S.bikes.length ? bikeTypes.map(([k, T]) => { const cur = defBike(k), list = cur ? bikeless(k, S.bikes.find(b => b.id === cur)) : [], n = list.length;
     return `<div class="field"><label for="def-${k}">${T.label}</label>${sel(`data-def="${k}"`, cur || '', [['', 'Aucun'], ...bikeChoices(k).map(b => [b.id, b.type === k && !b.ht ? b.name : `${b.name} (${bikeKind(b).label})`])], 'def-' + k)}
@@ -1284,7 +1284,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.21 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.22 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
