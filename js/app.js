@@ -25,7 +25,7 @@ const S = {
   tab: 'sorties', sel: null, editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
   idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '' }, ideaRes: null, ideaFavs: null, loopFavs: null,
-  loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null,
+  loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null, picking: null,
 };
 
 /* ---------- Valeurs dérivées ---------- */
@@ -186,6 +186,7 @@ function initMap() {
   trackLayer = L.layerGroup().addTo(map);
   // Dans la rubrique Idées, un clic sur la carte place le point de départ de la boucle à créer.
   map.on('click', e => {
+    if (S.picking) { S.picking.p = [e.latlng.lat, e.latlng.lng]; return render(); }
     if (S.segEdit) return segTap([e.latlng.lat, e.latlng.lng]);
     if (S.sel || !(S.tab === 'idees' || (S.tab === 'carte' && S.idea.start === 'pick'))) return;
     S.pick = [e.latlng.lat, e.latlng.lng]; S.idea.start = 'pick'; showPick();
@@ -196,6 +197,8 @@ function initMap() {
 // Quand une sortie est choisie ou qu'un parcours est proposé dans Idées, lui seul est tracé : les autres sorties le rendraient illisible.
 function drawTracks(fit) {
   trackLayer.clearLayers(); hoverMarker = segLine = null;
+  showPick();
+  if (S.picking) return drawPicking(fit);
   const showLoops = !S.sel && !!S.loops?.length && (S.tab === 'idees' || (S.tab === 'carte' && S.loopMap));
   const selected = S.tracks.filter(t => t.id === S.sel);
   const list = S.sel ? selected : showLoops || S.segList ? [] : visible();
@@ -253,9 +256,51 @@ function showPos() {
 }
 
 function showPick() {
-  if (!S.pick) return;
-  if (!pickMarker) pickMarker = L.circleMarker(S.pick, { radius: 10, color: '#fff', weight: 3, fillColor: '#7b2cbf', fillOpacity: 1, interactive: false }).addTo(map);
-  pickMarker.setLatLng(S.pick);
+  const p = S.picking ? S.picking.p : S.pick;
+  if (!p) { if (pickMarker) pickMarker.remove(); pickMarker = null; return; }
+  if (!pickMarker) pickMarker = L.circleMarker(p, { radius: 10, color: '#fff', weight: 3, fillColor: '#7b2cbf', fillOpacity: 1, interactive: false }).addTo(map);
+  pickMarker.setLatLng(p);
+}
+
+/* Choix du départ sur téléphone : la carte occupe l'écran, centrée sur la position, avec un cercle de 5 km pour repère.
+   S.picking garde le point en cours (p), l'état de la localisation (gps) et de quoi revenir en arrière. */
+const PICK_KM = 5;
+const isPhone = () => innerWidth < 900;
+function openPick(start = S.idea.start) {
+  S.picking = { p: S.pick, start, gps: '', scroll: $('#panel').scrollTop };
+  render(true); pickLocate();
+}
+function pickLocate() {
+  const k = S.picking, failed = msg => { if (S.picking === k) { k.gps = msg; render(); } };
+  if (!navigator.geolocation) return failed('La localisation n\'est pas disponible sur cet appareil. Déplacez la carte à la main.');
+  k.gps = 'Recherche de votre position…'; render();
+  navigator.geolocation.getCurrentPosition(g => {
+    S.pos = [g.coords.latitude, g.coords.longitude]; showPos();
+    if (S.picking === k) { k.gps = ''; render(true); }
+  }, () => failed('Position introuvable. Autorisez la localisation pour ce site dans les réglages de l\'iPhone, ou déplacez la carte à la main.'), { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+}
+function closePick(ok) {
+  const k = S.picking; S.picking = null;
+  if (ok) { S.pick = k.p; S.idea.start = 'pick'; } else S.idea.start = k.start;
+  render(); $('#panel').scrollTop = k.scroll;
+}
+function drawPicking(fit) {
+  if (S.pos) trackLayer.addLayer(L.circle(S.pos, { radius: PICK_KM * 1000, color: '#1c6dd0', weight: 2, dashArray: '6 6', fillOpacity: 0.05, interactive: false }));
+  if (!fit) return;
+  // Sans position connue, la carte s'ouvre sur le départ de la dernière sortie plutôt que sur toute la France.
+  const last = S.tracks.reduce((a, t) => !a || (t.date || '') > (a.date || '') ? t : a, null), c = S.pos || S.picking.p || last?.pts[0];
+  if (!c) return;
+  const b = L.latLng(c[0], c[1]).toBounds(PICK_KM * 2000);
+  if (S.picking.p) b.extend(S.picking.p);
+  map.fitBounds(b, { padding: [4, 4] });
+}
+const pickDist = p => S.pos ? `à ${fr(hav(S.pos, p) / 1000, 1)} km de vous` : '';
+function viewPick() {
+  const { p, gps } = S.picking;
+  return `<h1>Point de départ</h1>
+  <p class="${p ? '' : 'muted'}">${p ? `<b>Départ placé${S.pos ? ' ' + pickDist(p) : ''}.</b> Touchez ailleurs pour le déplacer.` : `Touchez la carte à l'endroit du départ.${S.pos ? ` Le cercle bleu marque ${PICK_KM} km autour de vous.` : ''}`}</p>
+  ${gps ? `<p class="muted small">${gps}</p>` : ''}
+  <div class="row"><button class="btn" data-act="pickcancel">Annuler</button><button class="btn primary" data-act="pickok"${p ? '' : ' disabled'}>Partir d'ici</button></div>`;
 }
 
 // forFilter : position demandée par le filtre de proximité ; la carte cadre alors les sorties trouvées, et le filtre est retiré en cas d'échec.
@@ -1063,7 +1108,7 @@ async function genLoops() {
   }
   let start;
   if (i.start === 'pos') { if (!S.pos) { locate(); return fail('Localisation en cours. Relancez la recherche dans quelques secondes.'); } start = S.pos; }
-  else if (i.start === 'pick') { if (!S.pick) return fail('Cliquez d\'abord sur la carte pour placer le point de départ.'); start = S.pick; }
+  else if (i.start === 'pick') { if (!S.pick) return fail('Placez d\'abord le point de départ sur la carte.'); start = S.pick; }
   else if (i.start === 'map') { const c = map.getCenter(); start = [c.lat, c.lng]; }
   else { const t = S.tracks.find(x => x.id === i.start); if (!t) return fail('Choisissez un point de départ.'); start = [t.pts[0][0], t.pts[0][1]]; }
   const goal = loopGoal(type, start), bad = outOfRange(goal);
@@ -1119,12 +1164,14 @@ function loopsHtml() {
     <div class="field"><label for="i-net">Itinéraire</label>${sel('data-i="net"', i.net, [['mix', 'Mélange (nouveaux et connus)'], ['known', 'Mes sentiers connus uniquement'], ['new', 'Nouveaux sentiers uniquement']], 'i-net')}</div>
     <p class="muted small">${i.net === 'mix' ? 'La boucle part sur de nouveaux sentiers et passe, quand elle en croise, par des tronçons de vos sorties ' + TYPES[type].label + '. Loin de vos traces, tout est nouveau.' : i.net === 'new' ? 'Calcul automatique avec un profil ' + TYPES[type].label + ' qui privilégie les sentiers et les pistes et évite le goudron autant que possible.' : 'Les boucles enchaînent des tronçons de vos sorties ' + TYPES[type].label + ' qui se croisent, de préférence dans le sens où vous les avez roulés.'}</p>
     <div class="field"><label for="i-start">Point de départ</label>${sel('data-i="start"', i.start, starts, 'i-start')}</div>
+    ${isPhone() ? `${i.start === 'pick' && S.pick ? `<p class="small">Départ placé sur la carte${S.pos ? ', ' + pickDist(S.pick) : ''}.</p>` : ''}
+      <p><button class="btn block" data-act="pick">${i.start === 'pick' && S.pick ? 'Déplacer le départ sur la carte' : 'Choisir le départ sur la carte'}</button></p>` : ''}
     <div class="field"><label for="i-dir">Direction</label>${sel('data-i="dir"', i.dir, [['', 'Peu importe'], ...DIRS.map(d => [d[0], d[1]])], 'i-dir')}</div>
     ${i.dir === '' ? '' : `<p class="muted small">Depuis ${i.start === 'around' ? 'chaque départ' : 'le départ'}, la boucle va vers ${dirName(+i.dir)} puis revient.</p>`}
     ${i.start === 'around' ? `<div class="grid2"><div class="field"><label for="i-around">Départ à moins de</label>${sel('data-i="around"', i.around, [['10', '10 km'], ['15', '15 km'], ['25', '25 km'], ['40', '40 km'], ['x', 'Autre distance…']], 'i-around')}</div>
       ${i.around === 'x' ? `<div class="field"><label for="i-aroundkm">Rayon (km)</label><input type="number" id="i-aroundkm" data-i="aroundKm" min="1" max="200" value="${esc(i.aroundKm)}"></div>` : ''}</div>
       <p class="muted small">L'application choisit jusqu'à trois points de départ dans ce rayon (départs de vos sorties, parkings au bord des sentiers) et trace une boucle depuis chacun. Vous vous y rendez ensuite avec le bouton « M'y rendre ».</p>` : ''}
-    <p class="muted small"${i.start === 'around' ? ' hidden' : ''}>${i.start === 'pick' ? (S.pick ? 'Départ placé (point violet). Cliquez ailleurs sur la carte pour le déplacer.' : (innerWidth < 900 ? 'Ouvrez l\'onglet « Carte » et touchez l\'endroit du départ.' : 'Cliquez sur la carte à l\'endroit du départ.')) : 'Astuce : un clic sur la carte place le départ où vous voulez.'}</p>
+    ${isPhone() ? '' : `<p class="muted small"${i.start === 'around' ? ' hidden' : ''}>${i.start === 'pick' ? (S.pick ? 'Départ placé (point violet). Cliquez ailleurs sur la carte pour le déplacer.' : 'Cliquez sur la carte à l\'endroit du départ.') : 'Astuce : un clic sur la carte place le départ où vous voulez.'}</p>`}
     <button class="btn primary block" data-act="loops"${S.loopBusy ? ' disabled' : ''}>${S.loopBusy ? 'Calcul en cours…' : 'Proposer des boucles'}</button>
     ${S.loopBusy ? `<div class="prog" id="lp-wrap" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round((S.loopProg || 0) * 100)}" aria-label="Avancement du calcul"><div id="lp-bar" style="width:${((S.loopProg || 0) * 100).toFixed(1)}%"></div></div><p class="small" id="lp-msg">${esc(S.loopMsg)}</p>`
       : S.loopMsg ? `<p class="small" style="margin-top:8px">${esc(S.loopMsg)}</p>` : ''}
@@ -1288,17 +1335,17 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.23 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.24 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
   const t = S.sel && S.tracks.find(x => x.id === S.sel);
   if (S.sel && !t) S.sel = null;
   if (!t) S.segEdit = null;
-  document.body.dataset.tab = S.tab; document.body.classList.toggle('detail', !!t);
+  document.body.dataset.tab = S.tab; document.body.classList.toggle('detail', !!t); document.body.classList.toggle('picking', !!S.picking);
   for (const b of document.querySelectorAll('#tabs button')) b.setAttribute('aria-current', String(!t && b.dataset.tab === S.tab));
   const panel = $('#panel');
-  panel.innerHTML = t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.segList ? viewSegments() : viewList();
+  panel.innerHTML = S.picking ? viewPick() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.segList ? viewSegments() : viewList();
   if (fit) panel.scrollTop = 0;
   setTimeout(() => { map.invalidateSize(); drawTracks(fit); if (t) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
 }
@@ -1321,7 +1368,10 @@ const ACTIONS = {
   },
   noask: async el => { const t = S.tracks.find(x => x.id === el.dataset.id); t.noAsk = true; await saveTrack(t); render(); },
   resetf: () => { S.f = { ...NO_FILTER, sort: S.f.sort }; render(true); },
-  locate: () => locate(),
+  locate: () => S.picking ? pickLocate() : locate(),
+  pick: () => openPick(),
+  pickok: () => closePick(true),
+  pickcancel: () => closePick(false),
   share: () => shareTrack(S.tracks.find(t => t.id === S.sel)),
   dl: () => { const f = gpxFile(S.tracks.find(t => t.id === S.sel)); download(f, f.name); },
   del: async () => {
@@ -1455,6 +1505,7 @@ document.addEventListener('change', async e => {
   if (el.id === 'restore') { const f = el.files[0]; el.value = ''; return f && restore(f); }
   if (d.hty != null) { S.htYear = el.value; S.htMax = 20; return render(); }
   if (d.f) { setFilter(d.f, el.value); render(true); if (d.f === 'near' && el.value) locate(true); return; }
+  if (d.i === 'start' && el.value === 'pick' && isPhone()) return openPick();
   if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir') render(); return; }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }
