@@ -1,5 +1,5 @@
 // Synchronisation de la bibliothèque avec un dépôt GitHub privé.
-// Contenu du dépôt : index.json (sommaire, vélos), traces/<id>.json (une sortie par fichier) et segments.json (segments appréciés ou mis à part).
+// Contenu du dépôt : index.json (sommaire, vélos), traces/<id>.json (une sortie par fichier), segments.json (segments appréciés ou mis à part) et seances.json (home trainer).
 
 import { mergeSegments } from './segments.js';
 
@@ -69,7 +69,7 @@ async function putMany(cfg, files, message) {
 }
 
 /**
- * L = { tracks, bikes, bikesAt, defaults, tombs, segs, putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs) }
+ * L = { tracks, bikes, bikesAt, defaults, tombs, segs, htSha, setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs) }
  * Renvoie { down, up, del, segs } (segs : des segments ont été reçus).
  */
 export async function syncNow(cfg, L) {
@@ -121,6 +121,10 @@ export async function syncNow(cfg, L) {
   const merged = mergeSegments(remote, L.segs), stamp = list => list.map(s => s.id + s.updatedAt).sort().join();
   if (stamp(merged) !== stamp(L.segs)) { await L.setSegs(remote); out.segs = true; }
   if (stamp(merged) !== stamp(remote)) await put(cfg, 'segments.json', { v: 1, segs: merged }, sf && sf.sha, 'Segments appréciés et mis à part');
+
+  // 6. Séances de home trainer : écrites par la récupération Garmin, seulement lues ici.
+  const hf = await gh(cfg, 'GET', 'seances.json');
+  if (hf && hf.sha !== L.htSha) { await L.setHt(JSON.parse(b64d(hf.content)).seances || [], hf.sha); out.ht = true; }
   return out;
 }
 
