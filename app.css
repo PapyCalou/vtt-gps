@@ -161,3 +161,27 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
 .seg3 button[data-v="like"][aria-pressed="true"] { background: #0a7d40; color: #fff; }
 .seg3 button[data-v="avoid"][aria-pressed="true"] { background: var(--avoid); color: var(--surface); }
 #seg-ways { margin-bottom: 10px; }
+
+/* Home trainer */
+.htc { margin: 0 0 14px; }
+.htc figcaption { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+.htc .tipline { color: var(--muted); text-align: right; }
+.htc svg { display: block; width: 100%; height: auto; }
+.htc text { font: 11px var(--font); fill: var(--muted); font-variant-numeric: tabular-nums; }
+.htc .grid { stroke: var(--line); stroke-width: 1; }
+.htc .mk { fill: var(--accent); stroke: var(--surface); stroke-width: 0; }
+.htc circle.mk { stroke-width: 2; }
+.htc .ln { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.htc .hit { fill: transparent; }
+.htc .hit:hover, .htc .hit:focus { fill: var(--ink); fill-opacity: .07; outline: none; }
+.htt summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 13px; padding: 6px 0; }
+.htt table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.htt th, .htt td { text-align: right; padding: 5px 3px; border-top: 1px solid var(--line); }
+.htt th:first-child, .htt td:first-child { text-align: left; }
+.hts { display: block; }
+.hts summary { display: grid; gap: 3px; cursor: pointer; list-style: none; }
+.hts summary::-webkit-details-marker { display: none; }
+.hts dl { margin: 8px 0 0; font-size: 14px; }
+.hts dl div { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+.hts dt { color: var(--muted); }
+.hts dd { margin: 0; font-weight: 600; }

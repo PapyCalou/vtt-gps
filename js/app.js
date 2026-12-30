@@ -5,6 +5,7 @@ import * as db from './db.js';
 import { syncNow, askGarmin, garminAnswer } from './sync.js';
 import { buildNetwork, nearest, composeLoops, along, markScore } from './network.js';
 import { trimSpurs, overlapOf } from './spurs.js';
+import { VIEWS, periods, totals, chart } from './trainer.js';
 import { loadRegions, placeOf } from './regions.js';
 
 const $ = s => document.querySelector(s);
@@ -18,6 +19,7 @@ const NO_FILTER = { type: '', year: '', month: '', country: '', region: '', sect
 const S = {
   tracks: [], bikes: [],
   segs: [], segEdit: null, segList: false, segFit: null,
+  ht: [], htSha: null, htOpen: false, htView: 'mois', htMax: 20,
   garmin: { msg: '', busy: false },
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
   tab: 'sorties', sel: null, editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
@@ -67,7 +69,10 @@ const defBike = (type, date) => {
 const bikeless = (type, b) => S.tracks.filter(t => t.type === type && !t.bikeId && covers(b, t.date));
 const plural = (n, w) => `${fr(n)} ${w}${n > 1 ? 's' : ''}`;
 const sumKm = ts => ts.reduce((s, t) => s + t.stats.km, 0);
-const bikeChoices = type => S.bikes.filter(b => b.type === type).concat(S.bikes.filter(b => b.type !== type));
+const bikeChoices = type => { const own = b => b.type === type && !b.ht; return S.bikes.filter(own).concat(S.bikes.filter(b => !own(b))); };
+// Un vélo réservé au home trainer (`ht`) garde un type de sortie connu, mais n'est jamais proposé pour les sorties de ce type.
+const HT = { label: 'Home trainer', color: '#7b2cbf' };
+const bikeKind = b => b.ht ? HT : TYPES[b.type];
 const bikeOf = t => S.bikes.find(b => b.id === t.bikeId);
 
 const RANGES = {
@@ -352,15 +357,16 @@ async function doSync(silent) {
   S.syncMsg = 'Synchronisation en cours…'; if (!silent) render();
   try {
     const r = await syncNow(g, {
-      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs,
+      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs, htSha: S.htSha,
       putTrack: t => db.putTrack(t), delTrack: id => db.delTrack(id),
       setBikes: async (b, at, def) => { S.bikes = b; S.settings.bikesAt = at; S.settings.defaults = def; await db.setKV('bikes', b); },
       setSegs: async remote => { S.segs = mergeSegments(S.segs, remote); await db.setKV('segs', S.segs); },
+      setHt: async (list, sha) => { S.ht = list; S.htSha = sha; await db.setKV('ht', { list, sha }); },
     });
     S.tracks = await db.allTracks();
     S.settings.lastSync = Date.now(); await saveSettings();
     S.syncMsg = `Synchronisé : ${r.down} reçue${r.down > 1 ? 's' : ''}, ${r.up} envoyée${r.up > 1 ? 's' : ''}, ${r.del} supprimée${r.del > 1 ? 's' : ''}.`;
-    if (!silent || r.down || r.del || r.segs) render(!!r.down && !S.segEdit);
+    if (!silent || r.down || r.del || r.segs || r.ht) render(!!r.down && !S.segEdit);
     return true;
   } catch (e) { S.syncMsg = 'Échec : ' + e.message; if (!silent) render(); return false; }
 }
@@ -387,8 +393,9 @@ async function fetchGarmin() {
     }
     if (!r) return garminState('Garmin n\'a pas encore répondu. Les sorties arriveront à une prochaine synchronisation.', false);
     if (!r.ok) return garminState('Échec de la récupération : ' + r.message, false);
-    const synced = await doSync(true), n = r.ajoutees, many = n > 1 ? 's' : '';
-    garminState((n ? `${n} nouvelle${many} sortie${many} récupérée${many}.` : 'Aucune nouvelle sortie à vélo dans Garmin.')
+    const synced = await doSync(true), n = r.ajoutees, many = n > 1 ? 's' : '', h = r.seances || 0;
+    garminState((n ? `${n} nouvelle${many} sortie${many} récupérée${many}.` : h ? '' : 'Aucune nouvelle sortie à vélo dans Garmin.')
+      + (h ? `${n ? ' ' : ''}${plural(h, 'séance')} de home trainer récupérée${h > 1 ? 's' : ''}.` : '')
       + (r.restantes ? ` Il en reste ${r.restantes} à récupérer\u00a0: touchez de nouveau le bouton.` : '')
       + (r.erreurs ? ` ${r.erreurs} activité${r.erreurs > 1 ? 's' : ''} illisible${r.erreurs > 1 ? 's' : ''}.` : '')
       + (synced ? '' : ' La synchronisation a échoué : touchez « Synchroniser maintenant ».'), false);
@@ -431,7 +438,7 @@ function viewList() {
   const years = [...new Set(S.tracks.map(t => (t.date || '').slice(0, 4)))].filter(Boolean).sort().reverse();
   const same = a => a.map(v => [v, v]);
   const chip = (v, label, color) => `<button class="chip" data-act="ftype" data-v="${v}" aria-pressed="${f.type === v}" style="--tc:${color}">${label}</button>`;
-  return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${S.tracks.length}</span><button class="btn" data-act="segs">Segments</button><button class="btn primary" data-act="import">Importer des GPX</button></div>
+  return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${S.tracks.length}</span><button class="btn" data-act="segs">Segments</button>${S.ht.length ? '<button class="btn" data-act="ht">Home trainer</button>' : ''}<button class="btn primary" data-act="import">Importer des GPX</button></div>
   ${askHtml()}
   <div class="chips">${chip('', 'Toutes', 'var(--muted)')}${Object.entries(TYPES).map(([k, T]) => chip(k, T.label, T.color)).join('')}<button class="chip favchip" data-act="ffav" aria-pressed="${f.fav}">★ Favoris</button></div>
   <div class="filters">
@@ -570,7 +577,7 @@ function viewDetail(t) {
     <div class="field"><label for="d-sector">Secteur</label><input type="text" id="d-sector" data-d="sector" value="${esc(t.sector)}" list="sectors"><datalist id="sectors">${sectors.map(s => `<option value="${esc(s)}">`).join('')}</datalist></div>
     <div class="field"><label for="d-status">Statut</label>${sel('data-d="status"', t.status, [['fait', 'Déjà faite'], ['afaire', 'À faire']], 'd-status')}</div>
   </div>
-  ${T.bike ? `<div class="field"><label for="d-bike">Vélo utilisé</label>${sel('data-d="bikeId"', t.bikeId || '', [['', S.bikes.length ? 'Non renseigné' : 'Aucun vélo enregistré (rubrique Vélos)'], ...bikeChoices(t.type).map(b => [b.id, `${b.name} (${TYPES[b.type].label})`])], 'd-bike')}</div>${S.bikes.length ? '' : `<p><button class="btn" data-act="newbike" data-type="${t.type}">Ajouter un vélo</button></p>`}` : ''}
+  ${T.bike ? `<div class="field"><label for="d-bike">Vélo utilisé</label>${sel('data-d="bikeId"', t.bikeId || '', [['', S.bikes.length ? 'Non renseigné' : 'Aucun vélo enregistré (rubrique Vélos)'], ...bikeChoices(t.type).map(b => [b.id, `${b.name} (${bikeKind(b).label})`])], 'd-bike')}</div>${S.bikes.length ? '' : `<p><button class="btn" data-act="newbike" data-type="${t.type}">Ajouter un vélo</button></p>`}` : ''}
   <div class="field"><label for="d-notes">Notes (état du terrain, passages techniques…)</label><textarea id="d-notes" data-d="notes">${esc(t.notes)}</textarea></div>
   <button class="btn danger" data-act="del">Supprimer cette sortie</button>`;
 }
@@ -1138,44 +1145,50 @@ const BIKE_FIELDS = [['brand', 'Marque'], ['model', 'Modèle'], ['year', 'Année
 // Seules les sorties comprises dans les dates d'utilisation comptent ; les autres (`out`) gardent le vélo sans être comptées.
 function bikeTotals(b) {
   const all = S.tracks.filter(t => t.bikeId === b.id && t.status !== 'afaire'), out = all.filter(t => t.date && !covers(b, t.date)), ts = all.filter(t => !out.includes(t));
-  return { n: ts.length, km: sumKm(ts), dp: ts.reduce((s, t) => s + (t.stats.dplus || 0), 0), ts, out };
+  // Les séances de home trainer comptent pour le vélo choisi pour elles, dans ses dates d'utilisation.
+  const ht = S.settings.defaults.ht === b.id ? S.ht.filter(s => covers(b, s.d.slice(0, 10))) : [], road = sumKm(ts), indoor = totals(ht);
+  return { n: ts.length, km: road + indoor.km, road, ht, indoor, dp: ts.reduce((s, t) => s + (t.stats.dplus || 0), 0), ts, out };
 }
 
 function viewBikes() {
   if (S.editBike) return viewBikeForm();
   const bikeTypes = Object.entries(TYPES).filter(([, T]) => T.bike);
   return `<div class="ph"><h1>Mes vélos</h1><button class="btn primary" data-act="newbike">Ajouter un vélo</button></div>
-  ${S.bikes.length ? `<ul class="cards">${S.bikes.map(b => { const k = bikeTotals(b), def = bikeTypes.filter(([key]) => S.settings.defaults[key] === b.id).map(([, T]) => T.label);
-    return `<li><button class="card" data-act="editbike" data-id="${b.id}" style="--tc:${TYPES[b.type].color}">
-      <span class="ttl">${esc(b.name)}</span><span class="sub">${TYPES[b.type].label}${[b.brand, b.model, b.year].filter(Boolean).length ? ' · ' + esc([b.brand, b.model, b.year].filter(Boolean).join(' ')) : ''}</span>
-      <span class="nums"><span><b>${fr(k.km)}</b> km</span><span><b>${fr(k.dp)}</b> m D+</span><span><b>${k.n}</b> sortie${k.n > 1 ? 's' : ''}</span></span>
+  ${S.bikes.length ? `<ul class="cards">${S.bikes.map(b => { const k = bikeTotals(b), def = [...bikeTypes, ['ht', HT]].filter(([key]) => S.settings.defaults[key] === b.id).map(([, T]) => T.label);
+    return `<li><button class="card" data-act="editbike" data-id="${b.id}" style="--tc:${bikeKind(b).color}">
+      <span class="ttl">${esc(b.name)}</span><span class="sub">${bikeKind(b).label}${[b.brand, b.model, b.year].filter(Boolean).length ? ' · ' + esc([b.brand, b.model, b.year].filter(Boolean).join(' ')) : ''}</span>
+      <span class="nums"><span><b>${fr(k.km)}</b> km</span>${k.n || !k.ht.length ? `<span><b>${fr(k.dp)}</b> m D+</span><span><b>${k.n}</b> sortie${k.n > 1 ? 's' : ''}</span>` : ''}${k.ht.length ? `<span><b>${k.ht.length}</b> séance${k.ht.length > 1 ? 's' : ''}</span>` : ''}</span>
       <span class="foot">${def.map(l => `<span class="tag">Par défaut en ${l}</span>`).join('')}</span></button></li>`; }).join('')}</ul>`
     : `<div class="empty"><p><b>Aucun vélo enregistré.</b></p><p class="muted">Créez une fiche par vélo, puis choisissez celui utilisé par défaut pour chaque pratique.</p></div>`}
   <h2>Vélo par défaut</h2>
   <div class="box">${S.bikes.length ? bikeTypes.map(([k, T]) => { const cur = defBike(k), list = cur ? bikeless(k, S.bikes.find(b => b.id === cur)) : [], n = list.length;
-    return `<div class="field"><label for="def-${k}">${T.label}</label>${sel(`data-def="${k}"`, cur || '', [['', 'Aucun'], ...bikeChoices(k).map(b => [b.id, b.type === k ? b.name : `${b.name} (${TYPES[b.type].label})`])], 'def-' + k)}
+    return `<div class="field"><label for="def-${k}">${T.label}</label>${sel(`data-def="${k}"`, cur || '', [['', 'Aucun'], ...bikeChoices(k).map(b => [b.id, b.type === k && !b.ht ? b.name : `${b.name} (${bikeKind(b).label})`])], 'def-' + k)}
       ${n ? `<button class="btn fill" data-act="fillbike" data-type="${k}">L'attribuer ${n > 1 ? `aux ${n} sorties` : 'à la sortie'} ${T.label} sans vélo (${fr(sumKm(list))} km)</button>` : ''}</div>`; }).join('')
-    + '<p class="muted small">Chaque nouvelle sortie reçoit le vélo par défaut de son type. Vous pouvez le changer sur la fiche de la sortie. Pour voir ou corriger les sorties d\'un vélo, ouvrez sa fiche.</p>'
+    + htBikeField() + '<p class="muted small">Chaque nouvelle sortie reçoit le vélo par défaut de son type. Vous pouvez le changer sur la fiche de la sortie. Pour voir ou corriger les sorties d\'un vélo, ouvrez sa fiche.</p>'
     : `<p class="muted small">Ajoutez d'abord un vélo : le premier de chaque pratique devient son vélo par défaut.</p>
     <div class="row">${bikeTypes.map(([k, T]) => `<button class="btn" data-act="newbike" data-type="${k}">Ajouter un vélo ${T.label}</button>`).join('')}</div>`}</div>`;
 }
 
-const bikeStats = k => `<div><b>${fr(k.km)} km</b><span>Parcourus</span></div><div><b>${fr(k.dp)} m</b><span>Dénivelé positif</span></div><div><b>${k.n}</b><span>Sorties</span></div>`;
+const htBikeField = () => `<div class="field"><label for="def-ht">Home trainer</label>${sel('data-def="ht"', S.settings.defaults.ht || '', [['', 'Aucun'], ...S.bikes.map(b => [b.id, b.ht ? b.name : `${b.name} (${bikeKind(b).label})`])], 'def-ht')}</div>`;
+const bikeStats = k => !k.ht.length ? `<div><b>${fr(k.km)} km</b><span>Parcourus</span></div><div><b>${fr(k.dp)} m</b><span>Dénivelé positif</span></div><div><b>${k.n}</b><span>Sorties</span></div>`
+  : `<div><b>${fr(k.km)} km</b><span>Total cumulé</span></div>${k.n ? `<div><b>${fr(k.road)} km</b><span>Dehors, en ${plural(k.n, 'sortie')}</span></div><div><b>${fr(k.indoor.km)} km</b><span>Home trainer, en ${plural(k.ht.length, 'séance')}</span></div>`
+    : `<div><b>${fmtDur(k.indoor.s)}</b><span>De home trainer</span></div><div><b>${fr(k.ht.length)}</b><span>Séances</span></div>`}`;
 function periodInfo(b, k) {
-  const add = bikeless(b.type, b);
+  const add = b.ht ? [] : bikeless(b.type, b);
   const when = b.from && b.to ? `Du ${frDate(b.from)} au ${frDate(b.to)}` : b.from ? `Depuis le ${frDate(b.from)}` : b.to ? `Jusqu'au ${frDate(b.to)}` : 'Sans date de début, toutes ses sorties comptent';
-  return `<p><b>${when} : ${fr(k.km)} km en ${plural(k.n, 'sortie')}.</b></p>
+  return `<p><b>${when} : ${fr(k.km)} km en ${[k.n || !k.ht.length ? plural(k.n, 'sortie') : '', k.ht.length ? plural(k.ht.length, 'séance') + ' de home trainer' : ''].filter(Boolean).join(' et ')}.</b></p>
   ${k.out.length ? `<p class="muted small">${k.out.length > 1 ? `${fr(k.out.length)} autres sorties (${fr(sumKm(k.out))} km) portent encore ce vélo mais ne sont pas comptées, car elles sont` : `Une autre sortie (${fr(sumKm(k.out))} km) porte encore ce vélo mais n'est pas comptée, car elle est`} en dehors de ces dates.</p>
     <button class="btn" data-act="trimbike">Enlever ce vélo de ${k.out.length > 1 ? `ces ${k.out.length} sorties` : 'cette sortie'}</button>` : ''}
   ${add.length ? `<button class="btn fill" data-act="fillbike" data-type="${b.type}" data-id="${b.id}">Ajouter ${add.length > 1 ? `les ${add.length} sorties` : 'la sortie'} ${TYPES[b.type].label} sans vélo${b.from || b.to ? ' de ces dates' : ''} (${fr(sumKm(add))} km)</button>` : ''}`;
 }
 function ridesHtml(k) {
-  const ts = k.ts.slice().sort((x, y) => (y.date || '').localeCompare(x.date || '')), shown = S.bikeAll ? ts : ts.slice(0, 10);
+  // Séances de home trainer mêlées aux sorties, pour que le compteur suive le total du vélo.
+  const ts = k.ts.concat(k.ht.map(s => ({ ht: true, name: s.n, date: s.d.slice(0, 10), stats: { km: s.km || 0 } }))).sort((x, y) => (y.date || '').localeCompare(x.date || '')), shown = S.bikeAll ? ts : ts.slice(0, 10);
   let left = k.km;
-  return `<h2>Sorties comptées (${k.n})</h2>
+  return `<h2>${k.ht.length ? `Sorties et séances comptées (${ts.length})` : `Sorties comptées (${k.n})`}</h2>
   <div class="box">${ts.length ? `<p class="muted small">« Compteur » : total du vélo à la fin de la sortie. Touchez une sortie pour l'ouvrir et changer son vélo.</p>
-    ${shown.map(t => { const total = left; left -= t.stats.km; return `<div class="maint ride"><button data-act="open" data-id="${t.id}"><b>${esc(t.name)}</b><br><span class="muted small">${t.date ? frDate(t.date) : 'Sans date'} · ${fr(t.stats.km, 1)} km · compteur ${fr(total)} km</span></button><button class="btn" data-act="offbike" data-id="${t.id}" aria-label="Retirer ce vélo de ${esc(t.name)}">Retirer</button></div>`; }).join('')}
-    ${ts.length > shown.length ? `<button class="btn block" data-act="bikeall">Voir les ${ts.length} sorties</button>` : ''}` : '<p class="muted small">Aucune sortie comptée pour ce vélo.</p>'}</div>`;
+    ${shown.map(t => { const total = left; left -= t.stats.km; if (t.ht) return `<div class="maint ride"><button data-act="ht"><b>${esc(t.name)}</b><br><span class="muted small">${frDate(t.date)} · home trainer · ${fr(t.stats.km, 1)} km · compteur ${fr(total)} km</span></button></div>`; return `<div class="maint ride"><button data-act="open" data-id="${t.id}"><b>${esc(t.name)}</b><br><span class="muted small">${t.date ? frDate(t.date) : 'Sans date'} · ${fr(t.stats.km, 1)} km · compteur ${fr(total)} km</span></button><button class="btn" data-act="offbike" data-id="${t.id}" aria-label="Retirer ce vélo de ${esc(t.name)}">Retirer</button></div>`; }).join('')}
+    ${ts.length > shown.length ? `<button class="btn block" data-act="bikeall">Tout voir (${ts.length})</button>` : ''}` : '<p class="muted small">Aucune sortie comptée pour ce vélo.</p>'}</div>`;
 }
 function bikeRides(b, k) {
   return `<h2>Dates d'utilisation</h2>
@@ -1188,14 +1201,14 @@ function bikeRides(b, k) {
 }
 
 function viewBikeForm() {
-  const isNew = S.editBike === 'new', b = isNew ? { type: S.newBikeType, maint: [] } : S.bikes.find(x => x.id === S.editBike), k = isNew ? null : bikeTotals(b);
-  const bikeTypes = Object.entries(TYPES).filter(([, T]) => T.bike).map(([key, T]) => [key, T.label]);
+  const isNew = S.editBike === 'new', b = isNew ? { type: S.newBikeType === 'ht' ? 'route' : S.newBikeType, ht: S.newBikeType === 'ht', maint: [] } : S.bikes.find(x => x.id === S.editBike), k = isNew ? null : bikeTotals(b);
+  const bikeTypes = Object.entries(TYPES).filter(([, T]) => T.bike).map(([key, T]) => [key, T.label]).concat([['ht', 'Home trainer uniquement']]);
   return `<button class="back" data-act="closebike">‹ Tous les vélos</button>
   <div class="ph"><h1>${isNew ? 'Nouveau vélo' : esc(b.name)}</h1></div>
   ${k ? `<div class="stats" id="bike-stats">${bikeStats(k)}</div>` : ''}
   <div class="grid2">
     <div class="field"><label for="b-name">Nom du vélo</label><input type="text" id="b-name" data-b="name" value="${esc(b.name || '')}" placeholder="Ex. : mon tout-suspendu"></div>
-    <div class="field"><label for="b-type">Pratique</label>${sel('data-b="type"', b.type, bikeTypes, 'b-type')}</div>
+    <div class="field"><label for="b-type">Pratique</label>${sel('data-b="type"', b.ht ? 'ht' : b.type, bikeTypes, 'b-type')}</div>
     ${BIKE_FIELDS.map(([key, label]) => `<div class="field"><label for="b-${key}">${label}</label><input type="text" id="b-${key}" data-b="${key}" value="${esc(b[key] || '')}"></div>`).join('')}
     ${isNew ? '<div class="field"><label for="b-from">Utilisé depuis</label><input type="date" id="b-from" data-b="from"></div>' : ''}
   </div>
@@ -1204,11 +1217,40 @@ function viewBikeForm() {
   ${isNew ? '' : bikeRides(b, k)}
   ${isNew ? '' : `<h2>Carnet d'entretien</h2><div class="box">
     ${(b.maint || []).length ? b.maint.slice().sort((x, y) => y.date.localeCompare(x.date)).map(m => {
-      const since = k.ts.filter(t => (t.date || '') >= m.date).reduce((s, t) => s + t.stats.km, 0);
-      return `<div class="maint"><span><b>${esc(m.label)}</b><br><span class="muted small">${frDate(m.date)} · ${fr(since)} km depuis</span></span><button class="btn" data-act="delmaint" data-id="${m.id}" aria-label="Supprimer">Retirer</button></div>`; }).join('')
+      const since = k.ts.filter(t => (t.date || '') >= m.date).reduce((s, t) => s + t.stats.km, 0), indoor = totals(k.ht.filter(s => s.d.slice(0, 10) >= m.date)).km;
+      return `<div class="maint"><span><b>${esc(m.label)}</b><br><span class="muted small">${frDate(m.date)} · ${fr(since + indoor)} km depuis${indoor && since ? `, dont ${fr(indoor)} de home trainer` : ''}</span></span><button class="btn" data-act="delmaint" data-id="${m.id}" aria-label="Supprimer">Retirer</button></div>`; }).join('')
       : '<p class="muted small">Notez ici un changement de chaîne, de plaquettes ou de pneus : l\'application affichera les kilomètres parcourus depuis.</p>'}
     <div class="grid2" style="margin-top:10px"><div class="field"><label for="m-label">Intervention</label><input type="text" id="m-label" placeholder="Ex. : chaîne neuve"></div><div class="field"><label for="m-date">Date</label><input type="date" id="m-date" value="${new Date().toISOString().slice(0, 10)}"></div></div>
     <button class="btn" data-act="addmaint">Ajouter au carnet</button></div>`}`;
+}
+
+/* ---------- Home trainer ---------- */
+
+function sessionHtml(s) {
+  const more = [[s.wn, 'Puissance normalisée', 'W'], [s.w20, 'Meilleure puissance sur 20 min', 'W'], [s.wx, 'Puissance maximale', 'W'], [s.c, 'Cadence moyenne', 'tr/min'], [s.fx, 'Fréquence cardiaque maximale', 'bpm'], [s.dp, 'Dénivelé virtuel', 'm'], [s.kcal, 'Calories', 'kcal']].filter(x => x[0]);
+  return `<li><details class="card hts" style="--tc:${HT.color}"><summary><span class="ttl">${esc(s.n)}</span>
+    <span class="sub">${frDate(s.d.slice(0, 10))}${s.z ? ' · Zwift' : ''}</span>
+    <span class="nums"><span><b>${fmtDur(s.s)}</b></span>${s.km ? `<span><b>${fr(s.km, 1)}</b> km</span>` : ''}${s.w ? `<span><b>${fr(s.w)}</b> W</span>` : ''}${s.fc ? `<span><b>${fr(s.fc)}</b> bpm</span>` : ''}</span></summary>
+    ${more.length ? `<dl>${more.map(([v, l, u]) => `<div><dt>${l}</dt><dd>${fr(v)} ${u}</dd></div>`).join('')}</dl>` : '<p class="muted small">Pas d\'autre mesure pour cette séance.</p>'}</details></li>`;
+}
+function viewTrainer() {
+  const ps = periods(S.ht, S.htView), list = ps.flatMap(p => p.list), k = totals(list), bike = S.bikes.find(b => b.id === S.settings.defaults.ht), shown = S.ht.slice(0, S.htMax);
+  const tile = (v, l) => `<div><b>${v}</b><span>${l}</span></div>`;
+  return `<button class="back" data-act="htback">‹ Toutes les sorties</button>
+  <div class="ph"><h1>Home trainer</h1><span class="count">${plural(S.ht.length, 'séance')}</span></div>
+  ${bike ? '' : `<div class="box ask"><p><b>Quel vélo utilisez-vous sur le home trainer ?</b></p><p class="muted small">Les kilomètres de vos séances seront comptés sur sa fiche.</p>${S.bikes.length ? htBikeField() : ''}<button class="btn" data-act="htbike">Ajouter un vélo de home trainer</button></div>`}
+  <div class="chips">${Object.entries(VIEWS).map(([v, l]) => `<button class="chip favchip" data-act="htview" data-v="${v}" aria-pressed="${S.htView === v}">${l}</button>`).join('')}</div>
+  <div class="stats">${tile(fr(k.n), k.n > 1 ? 'Séances' : 'Séance')}${tile(fmtDur(k.s), 'Durée')}${tile(fr(k.km), 'Kilomètres virtuels')}${tile(k.w ? fr(k.w) + ' W' : '—', 'Puissance moyenne')}${tile(k.fc ? fr(k.fc) + ' bpm' : '—', 'Cœur moyen')}${tile(fr(k.c), 'Cadence moyenne (tr/min)')}</div>
+  ${S.htView === 'hiver' ? '<p class="muted small">Un hiver va du 1er octobre au 31 mars. Les séances d\'été ne sont pas comptées ici.</p>' : ''}
+  <div class="box">${chart(ps, t => t.s / 3600, { kind: 'bar', title: 'Heures', fmt: v => fmtDur(v * 3600) })}
+  ${chart(ps, t => t.w, { kind: 'line', title: 'Puissance moyenne (W)', fmt: v => fr(v) + ' W' })}
+  ${chart(ps, t => t.fc, { kind: 'line', title: 'Cœur moyen (bpm)', fmt: v => fr(v) + ' bpm' })}
+  ${chart(ps, t => t.wb, { kind: 'line', title: 'Watts par battement', fmt: v => fr(v, 2) })}
+  <p class="muted small">Watts par battement : la puissance divisée par la fréquence cardiaque. Quand elle monte sur plusieurs mois, c'est en général bon signe. Une séance d'intensité ne se compare pas à une séance tranquille.</p>
+  <details class="htt"><summary>Voir les chiffres</summary><table><thead><tr><th>Période</th><th>Séances</th><th>Durée</th><th>km</th><th>W</th><th>bpm</th></tr></thead><tbody>${ps.slice().reverse().map(p => `<tr><td>${p.label}</td><td>${p.tot.n}</td><td>${p.tot.n ? fmtDur(p.tot.s) : '—'}</td><td>${fr(p.tot.km)}</td><td>${fr(p.tot.w)}</td><td>${fr(p.tot.fc)}</td></tr>`).join('')}</tbody></table></details></div>
+  <h2>Toutes les séances</h2>
+  <ul class="cards">${shown.map(sessionHtml).join('')}</ul>
+  ${S.ht.length > shown.length ? '<p style="margin-top:8px"><button class="btn block" data-act="htmore">Voir plus de séances</button></p>' : ''}`;
 }
 
 const GARMIN_LINKS = [
@@ -1221,7 +1263,7 @@ function viewSettings() {
   return `<div class="ph"><h1>Réglages</h1></div>
   <h2>Garmin</h2>
   <div class="box">
-    <p class="muted small">Vos sorties à vélo arrivent de Garmin toutes seules, plusieurs fois par jour. Pour ne pas attendre, récupérez-les maintenant.</p>
+    <p class="muted small">Vos sorties à vélo et vos séances de home trainer arrivent de Garmin toutes seules, plusieurs fois par jour. Pour ne pas attendre, récupérez-les maintenant.</p>
     <button class="btn primary block" id="garmin-btn" data-act="garmin"${S.garmin.busy ? ' disabled' : ''}>Récupérer mes sorties Garmin</button>
     <p class="small" id="garmin-msg" role="status" style="margin:8px 0">${esc(S.garmin.msg)}</p>
     <div class="row">${GARMIN_LINKS.map(([label, url]) => `<a class="btn" href="${url}" target="_blank" rel="noopener">${label} ↗</a>`).join('')}</div>
@@ -1242,7 +1284,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.20 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.21 · ${S.tracks.length} sortie${S.tracks.length > 1 ? 's' : ''} sur cet appareil. Le point de départ de chaque sortie importée est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -1252,7 +1294,7 @@ function render(fit) {
   document.body.dataset.tab = S.tab; document.body.classList.toggle('detail', !!t);
   for (const b of document.querySelectorAll('#tabs button')) b.setAttribute('aria-current', String(!t && b.dataset.tab === S.tab));
   const panel = $('#panel');
-  panel.innerHTML = t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.segList ? viewSegments() : viewList();
+  panel.innerHTML = t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.segList ? viewSegments() : viewList();
   if (fit) panel.scrollTop = 0;
   setTimeout(() => { map.invalidateSize(); drawTracks(fit); if (t) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
 }
@@ -1284,6 +1326,11 @@ const ACTIONS = {
     S.tracks = S.tracks.filter(x => x !== t); S.settings.tombs[t.id] = Date.now();
     await db.delTrack(t.id); await saveSettings(); scheduleSync(); S.sel = null; render(true);
   },
+  ht: () => { S.tab = 'sorties'; S.sel = S.editBike = null; S.segList = false; S.htOpen = true; S.htMax = 20; render(true); },
+  htback: () => { S.htOpen = false; render(true); },
+  htview: el => { S.htView = el.dataset.v; render(); },
+  htmore: () => { S.htMax += 40; render(); },
+  htbike: () => { S.htOpen = false; S.tab = 'velos'; S.editBike = 'new'; S.newBikeType = 'ht'; render(true); },
   segs: () => { S.segList = true; render(true); },
   segback: () => { S.segList = false; render(true); },
   segnew: () => { const c = cumKm(S.tracks.find(t => t.id === S.sel).pts); S.segEdit = { a: 0, b: c[c.length - 1], next: 'a', name: '', v: ['', ''] }; render(true); },
@@ -1339,14 +1386,17 @@ const ACTIONS = {
     const data = {}; for (const el of document.querySelectorAll('[data-b]')) data[el.dataset.b] = el.value.trim();
     if (!data.name) return toast('Donnez un nom à ce vélo.');
     let msg = 'Vélo enregistré.';
+    data.ht = data.type === 'ht'; if (data.ht) data.type = 'route';
     if (S.editBike === 'new') {
       const b = { id: uid(), maint: [], ...data }; S.bikes.push(b);
       // Premier vélo de cette pratique : il devient le vélo par défaut.
-      if (!defBike(b.type)) { S.settings.defaults[b.type] = b.id; msg = `Vélo enregistré, par défaut en ${TYPES[b.type].label}.`; }
+      if (b.ht) { if (!S.settings.defaults.ht) { S.settings.defaults.ht = b.id; msg = 'Vélo enregistré, vos séances de home trainer lui sont comptées.'; } }
+      else if (!defBike(b.type)) { S.settings.defaults[b.type] = b.id; msg = `Vélo enregistré, par défaut en ${TYPES[b.type].label}.`; }
     } else {
       const b = S.bikes.find(x => x.id === S.editBike);
-      if (b.type !== data.type && S.settings.defaults[b.type] === b.id) delete S.settings.defaults[b.type];
+      if ((b.type !== data.type || data.ht) && S.settings.defaults[b.type] === b.id) delete S.settings.defaults[b.type];
       Object.assign(b, data);
+      if (b.ht && !S.settings.defaults.ht) S.settings.defaults.ht = b.id;
     }
     await saveBikes(); S.editBike = null; toast(msg); render();
   },
@@ -1375,7 +1425,7 @@ document.addEventListener('click', e => {
   if (tab) {
     // Carte ouverte depuis Idées : on y retrouve les boucles proposées. Depuis une autre rubrique : toutes les sorties.
     if (S.tab !== 'carte') S.loopMap = S.tab === 'idees';
-    S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; S.segList = false; return render(true);
+    S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; S.segList = S.htOpen = false; return render(true);
   }
   const el = e.target.closest('[data-act]');
   if (el && ACTIONS[el.dataset.act]) ACTIONS[el.dataset.act](el);
@@ -1388,6 +1438,11 @@ document.addEventListener('input', ev => {
   e[k] = +ev.target.value;
   if (e.b < e.a) { const o = k === 'a' ? 'b' : 'a'; e[o] = e[k]; $('#se-' + o).value = e[k]; }
   $('#seg-info').innerHTML = segInfo(); $('#seg-ways').innerHTML = segEditWays(); segBand(S.tracks.find(t => t.id === S.sel)); drawSegEdit();
+});
+
+// Graphiques du home trainer : la période survolée, touchée ou choisie au clavier affiche sa valeur.
+for (const ev of ['pointerover', 'click', 'focusin']) document.addEventListener(ev, e => {
+  const h = e.target.closest?.('.hit'); if (h) h.closest('figure').querySelector('.tipline').textContent = h.dataset.tip;
 });
 
 document.addEventListener('change', async e => {
@@ -1436,6 +1491,7 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
     S.tracks = await db.allTracks();
     S.bikes = (await db.getKV('bikes')) || [];
     S.segs = (await db.getKV('segs')) || [];
+    const ht = await db.getKV('ht'); if (ht) { S.ht = ht.list; S.htSha = ht.sha; }
     const s = await db.getKV('settings'); if (s) S.settings = { ...S.settings, ...s, gh: { ...S.settings.gh, ...(s.gh || {}) } };
   } catch (e) { toast('Le stockage local est indisponible (navigation privée ?). Vos sorties ne seront pas conservées.'); }
   initMap(); render(true);
