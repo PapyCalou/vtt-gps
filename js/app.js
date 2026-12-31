@@ -7,6 +7,7 @@ import { buildNetwork, nearest, composeLoops, along, markScore } from './network
 import { trimSpurs, overlapOf } from './spurs.js';
 import { splice } from './edit.js';
 import { parseNote, parseSiri, noteWords, ridesAt, spanAt, votes } from './note.js';
+import { SLOPES, FLAT, grader, slopes } from './slope.js';
 import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { loadRegions, placeOf } from './regions.js';
 
@@ -23,7 +24,7 @@ const S = {
   segs: [], segEdit: null, segList: false, segFit: null,
   ht: [], htSha: null, htOpen: false, htView: 'mois', htYear: '', htMax: 20,
   garmin: { msg: '', busy: false },
-  settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique' },
+  settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique', flat: FLAT },
   tab: 'sorties', sel: null, editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
   idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '' }, ideaRes: null, ideaFavs: null, loopFavs: null,
@@ -242,6 +243,26 @@ function segNear(n) {
   return best?.s;
 }
 
+/* ---------- Montées, descentes et plat ---------- */
+
+// Portions d'une sortie ou d'une boucle selon la pente, gardées tant que le tracé et la limite du plat ne changent pas ; null sans altitude.
+const slopeCache = new WeakMap();
+function slopesOf(t) {
+  const st = t.stats; if (st.dplus == null || (st.eleMin != null && st.eleMin === st.eleMax)) return null;
+  const flat = S.settings.flat, c = slopeCache.get(t.pts);
+  if (c?.flat === flat) return c.v;
+  const v = slopes(t.pts, flat); slopeCache.set(t.pts, { flat, v });
+  return v;
+}
+const FLAT_MAX = 6;
+function slopeLegend(t) {
+  const s = slopesOf(t); if (!s) return '';
+  const opts = Array.from({ length: FLAT_MAX }, (_, i) => [String(i + 1), `moins de ${i + 1} %`]), m = marksOf(t);
+  return `<div class="slopes"><ul>${Object.entries(SLOPES).map(([k, v]) => `<li style="--sc:${v.color}">${v.label} <b>${fr(s.km[k], 1)} km</b></li>`).join('')}</ul>
+    <label>Plat : ${sel('data-flat', String(S.settings.flat), opts, 'flat')}</label>
+    ${m.like || m.avoid ? `<p class="muted small">Sur la carte, un segment ${[m.like && 'apprécié est entouré de vert', m.avoid && 'à ne pas prendre est entouré de pointillés noirs'].filter(Boolean).join(', un segment ')}.</p>` : ''}</div>`;
+}
+
 /* ---------- Enregistrement ---------- */
 
 let syncTimer;
@@ -306,6 +327,7 @@ function drawTracks(fit) {
     const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: 0.9 });
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
+    if (isSel) drawSlopes(t, S.segEdit ? [] : marksOf(t).segs.map(s => ({ pts: s.pts, mark: mainMark(s) })));
     trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: isSel ? 7 : 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
     if (isSel) selLine = line;
   }
@@ -313,16 +335,15 @@ function drawTracks(fit) {
     S.loops.forEach((lp, i) => {
       const on = i === S.loopSel;
       const line = L.polyline(lp.pts.map(p => [p[0], p[1]]), { color: LOOP_COLORS[i], weight: on ? 6 : 4, opacity: on ? 1 : 0.6, dashArray: on ? null : '8 8', bubblingMouseEvents: false });
-      line.on('click', () => { S.loopSel = i; render(); }); trackLayer.addLayer(line); if (on) line.bringToFront();
-      trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: on ? 8 : 6, color: '#fff', weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false }));
+      line.on('click', () => { S.loopSel = i; render(); }); trackLayer.addLayer(line);
     });
-    drawParts(S.loops[S.loopSel]);
+    // La boucle choisie passe au-dessus des autres, puis les départs.
+    const cur = S.loops[S.loopSel]; if (cur) drawSlopes(cur, marksOf(cur).parts);
+    S.loops.forEach((lp, i) => trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: i === S.loopSel ? 8 : 6, color: '#fff', weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false })));
     if (fit) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   }
-  if (selLine) selLine.bringToFront();
   if (S.segEdit) drawSegEdit();
-  else if (S.sel && selected.length) for (const s of marksOf(selected[0]).segs) drawSeg(s.pts, mainMark(s));
-  else for (const s of S.tab === 'idees' || showLoops || planMap ? [] : segsOf(S.segList ? '' : S.f.type)) drawSeg(s.pts, mainMark(s), s);
+  else if (!S.sel) for (const s of S.tab === 'idees' || showLoops || planMap ? [] : segsOf(S.segList ? '' : S.f.type)) drawSeg(s.pts, mainMark(s), s);
   const target = S.segFit && S.segs.find(s => s.id === S.segFit && !s.d); S.segFit = null;
   if (target) return map.fitBounds(L.latLngBounds(target.pts.map(p => [p[0], p[1]])), { padding: [30, 30], maxZoom: 16 });
   if (S.segList && !S.sel) { const all = segsOf(); if (fit && all.length) map.fitBounds(L.latLngBounds(all.flatMap(s => s.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
@@ -338,7 +359,18 @@ function drawSeg(pts, mark, s) {
   if (s) line.bindTooltip(`${esc(s.name)}${waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => `<br>${w.label} : ${MARKS[markOf(s, w.back)].label.toLowerCase()}`).join('')}`, { sticky: true }).on('click', () => { if (S.tracks.some(t => t.id === s.trackId)) openTrack(s.trackId); });
   trackLayer.addLayer(line);
 }
-const drawParts = t => { for (const p of marksOf(t).parts) drawSeg(p.pts, p.mark); };
+/**
+ * Tracé choisi : une couleur par pente, bordé de blanc. Les segments marqués l'entourent d'un contour au lieu de le recouvrir,
+ * car le vert d'un segment apprécié se confondrait avec celui du plat. Sans altitude, le trait garde sa couleur et les segments le recouvrent.
+ */
+function drawSlopes(t, marked) {
+  const s = slopesOf(t);
+  if (!s) { for (const p of marked) drawSeg(p.pts, p.mark); return; }
+  const line = (pts, o) => trackLayer.addLayer(L.polyline(pts.map(p => [p[0], p[1]]), { opacity: 1, interactive: false, ...o }));
+  for (const p of marked) line(p.pts, { color: MARKS[p.mark]?.color || '#7a8a84', weight: 16, dashArray: p.mark === 'avoid' ? '3 9' : null, lineCap: 'butt' });
+  line(t.pts, { color: '#fff', weight: 10 });
+  for (const r of s.runs) line(r.pts, { color: SLOPES[r.k].color, weight: 6 });
+}
 
 // Portion en cours de choix, redessinée pendant le déplacement des curseurs.
 function drawSegEdit() {
@@ -621,20 +653,22 @@ function viewPlans() {
 }
 
 function profileSvg(t) {
-  if (t.stats.dplus == null) return '';
+  const sl = slopesOf(t); if (!sl) return '';
   const W = 600, H = 150, l = 38, r = 8, top = 16, bot = 22;
   const c = cumKm(t.pts), km = c[c.length - 1];
   let lo = Infinity, hi = -Infinity; for (const p of t.pts) { lo = Math.min(lo, p[2]); hi = Math.max(hi, p[2]); }
   lo = Math.floor(lo / 50) * 50; hi = Math.max(Math.ceil(hi / 50) * 50, lo + 50);
   const x = d => l + d / km * (W - l - r), y = e => top + (hi - e) / (hi - lo) * (H - top - bot);
-  const line = t.pts.map((p, i) => `${i ? 'L' : 'M'}${x(c[i]).toFixed(1)} ${y(p[2]).toFixed(1)}`).join('');
-  const color = TYPES[t.type].color, mid = (lo + hi) / 2;
+  const mid = (lo + hi) / 2;
+  const runs = sl.runs.map(r => {
+    const rc = cumKm(r.pts), line = r.pts.map((p, i) => `${i ? 'L' : 'M'}${x(Math.min(km, r.a + rc[i])).toFixed(1)} ${y(p[2]).toFixed(1)}`).join(''), color = SLOPES[r.k].color;
+    return `<path d="${line}L${x(r.b).toFixed(1)} ${y(lo)}L${x(r.a).toFixed(1)} ${y(lo)}Z" fill="${color}" opacity=".22"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }).join('');
   const kmStep = km > 60 ? 20 : km > 25 ? 10 : 5; let ticks = '';
   for (let d = 0; d <= km; d += kmStep) ticks += `<text x="${x(d)}" y="${H - 6}" text-anchor="middle">${d}</text>`;
   return `<div class="profile" id="profile"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Profil altimétrique">
     ${[lo, mid, hi].map(e => `<line x1="${l}" x2="${W - r}" y1="${y(e)}" y2="${y(e)}" stroke="var(--line)"/><text x="${l - 5}" y="${y(e) + 4}" text-anchor="end">${Math.round(e)}</text>`).join('')}
-    <path d="${line}L${x(km)} ${y(lo)}L${x(0)} ${y(lo)}Z" fill="${color}" opacity=".18"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>
-    ${ticks}<text x="${W - r}" y="11" text-anchor="end">altitude en m, distance en km</text>
+    ${runs}${ticks}<text x="${W - r}" y="11" text-anchor="end">altitude en m, distance en km</text>
     <g id="cursor" visibility="hidden"><line y1="${top}" y2="${H - bot}" stroke="var(--ink)"/><text class="tip" y="11"></text></g>
   </svg></div>`;
 }
@@ -642,14 +676,14 @@ function profileSvg(t) {
 function bindProfile(t) {
   const box = $('#profile'); if (!box) return;
   const svg = box.querySelector('svg'), cur = svg.querySelector('#cursor'), W = 600, l = 38, r = 8;
-  const c = cumKm(t.pts), km = c[c.length - 1];
+  const c = cumKm(t.pts), km = c[c.length - 1], grade = grader(t.pts, c);
   const move = ev => {
     const b = svg.getBoundingClientRect(), px = (ev.clientX - b.left) / b.width * W;
     const d = Math.max(0, Math.min(km, (px - l) / (W - l - r) * km));
     let i = 0; while (i < c.length - 1 && c[i] < d) i++;
     const x = l + c[i] / km * (W - l - r);
     cur.setAttribute('visibility', 'visible'); cur.querySelector('line').setAttribute('x1', x); cur.querySelector('line').setAttribute('x2', x);
-    const tip = cur.querySelector('text'); tip.textContent = `km ${fr(c[i], 1)} · ${Math.round(t.pts[i][2])} m`;
+    const tip = cur.querySelector('text'); tip.textContent = `km ${fr(c[i], 1)} · ${Math.round(t.pts[i][2])} m · pente ${fr(Math.round(grade(c[i])) || 0)} %`;
     tip.setAttribute('x', Math.min(Math.max(x, l + 50), W - 190)); tip.setAttribute('text-anchor', 'middle');
     if (!hoverMarker) hoverMarker = L.circleMarker([0, 0], { radius: 7, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).addTo(trackLayer);
     hoverMarker.setLatLng([t.pts[i][0], t.pts[i][1]]);
@@ -737,6 +771,7 @@ function viewDetail(t) {
     <div><b>${st.maxGrade != null ? st.maxGrade + ' %' : '—'}</b><span>Pente max sur 100 m</span></div>
   </div>
   ${profileSvg(t)}
+  ${slopeLegend(t)}
   <h2>${plan ? 'Retravailler ce parcours' : 'Refaire cette sortie autrement'}</h2>
   <div class="box"><p class="muted small">${plan ? 'Changez une partie du tracé pour passer ailleurs. La distance, le dénivelé et la durée suivent.' : 'Changez une partie du tracé : le résultat devient un nouveau parcours, votre sortie reste intacte.'}</p>
     <button class="btn primary" data-act="edit">Modifier ${plan ? 'le tracé' : 'une copie du tracé'}</button></div>
@@ -1473,6 +1508,7 @@ function loopsHtml() {
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
       <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>${kindsHtml(l)}
       <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % repris en sens inverse</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
+        ${n === S.loopSel ? slopeLegend(l) : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn" data-act="editloop" data-n="${n}">Modifier</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
@@ -1868,6 +1904,7 @@ document.addEventListener('change', async e => {
   if (d.f) { setFilter(d.f, el.value); render(true); if (d.f === 'near' && el.value) locate(true); return; }
   if (d.i === 'start' && el.value === 'pick' && isPhone()) return openPick();
   if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir') render(); return; }
+  if (d.flat != null) { S.settings.flat = +el.value; await saveSettings(); return render(); }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }
   if (d.bend != null) { const b = S.bikes.find(x => x.id === S.editBike); b.to = el.checked ? new Date().toISOString().slice(0, 10) : ''; await saveBikes(); return render(); }
