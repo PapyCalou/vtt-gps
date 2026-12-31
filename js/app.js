@@ -171,6 +171,13 @@ const openNotes = () => S.notes.filter(n => !n.d).sort((a, b) => a.at - b.at);
 async function saveNotes() { await db.setKV('notes', S.notes); scheduleSync(); }
 const endNote = id => { const k = S.notes.findIndex(n => n.id === id); if (k >= 0) S.notes[k] = { id, d: 1, updatedAt: Date.now() }; };
 
+// Bouton Lap du Garmin pressé en roulant : la récupération range ces repères dans la sortie (`laps`), chacun devient une note à compléter.
+async function lapNotes() {
+  const known = new Set(S.notes.map(n => n.id)), fresh = S.tracks.flatMap(t => (t.laps || []).map(([lat, lon, at]) => ({ id: `l${t.id}-${at}`, at, pos: [lat, lon], acc: 10, text: '', q: {}, lap: t.id, updatedAt: at }))).filter(n => !known.has(n.id));
+  if (!fresh.length) return;
+  S.notes.push(...fresh); await saveNotes();
+}
+
 // S.note : note en cours. `set` garde ce qui a été touché à la main, qui l'emporte sur ce qui est compris dans la phrase.
 const noteQ = () => ({ ...parseNote(S.note.text), ...S.note.set });
 let noteWatch = null;
@@ -232,9 +239,9 @@ function notesHtml() {
   const when = n => new Date(n.at).toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   return `<div class="box ask"><p><b>${plural(list.length, 'note')} à placer</b></p><p class="muted small">Un avis compte dans les boucles proposées une fois placé sur un segment.</p>
   ${list.map(n => {
-    const at = ridesAt(n, S.tracks), best = at[0], seg = segNear(n), words = noteWords(n.q);
-    return `<div class="note"><p><b>${esc(words || n.text)}</b></p>${words && n.text ? `<p class="small">« ${esc(n.text)} »</p>` : ''}<p class="muted small">${when(n)}${best?.same ? '' : best ? '. La sortie de ce jour n\'est pas encore arrivée.' : '. Aucune trace ne passe encore ici : attendez l\'arrivée de la sortie Garmin.'}</p>
-      <div class="row">${best ? `<button class="btn${best.same ? ' primary' : ''}" data-act="noteplace" data-id="${n.id}" data-t="${best.t.id}">Placer sur « ${esc(best.t.name)} »</button>` : ''}${seg ? `<button class="btn" data-act="noteseg" data-id="${n.id}" data-s="${seg.id}">Compléter le segment « ${esc(seg.name)} »</button>` : ''}<button class="btn" data-act="noteshow" data-id="${n.id}">Voir</button><button class="btn danger" data-act="notedel" data-id="${n.id}">Effacer</button></div></div>`;
+    const at = ridesAt(n, n.lap ? S.tracks.filter(t => t.id === n.lap) : S.tracks), best = at[0], seg = n.lap ? null : segNear(n), words = noteWords(n.q);
+    return `<div class="note"><p><b>${esc(words || n.text || 'Repère du Garmin')}</b></p>${words && n.text ? `<p class="small">« ${esc(n.text)} »</p>` : ''}<p class="muted small">${when(n)}${best?.same ? '' : best ? '. La sortie de ce jour n\'est pas encore arrivée.' : '. Aucune trace ne passe encore ici : attendez l\'arrivée de la sortie Garmin.'}</p>
+      <div class="row">${best ? `<button class="btn${best.same ? ' primary' : ''}" data-act="noteplace" data-id="${n.id}" data-t="${best.t.id}">${n.lap ? 'Qualifier' : 'Placer'} sur « ${esc(best.t.name)} »</button>` : ''}${seg ? `<button class="btn" data-act="noteseg" data-id="${n.id}" data-s="${seg.id}">Compléter le segment « ${esc(seg.name)} »</button>` : ''}<button class="btn" data-act="noteshow" data-id="${n.id}">Voir</button><button class="btn danger" data-act="notedel" data-id="${n.id}">Effacer</button></div></div>`;
   }).join('')}</div>`;
 }
 function segNear(n) {
@@ -545,7 +552,7 @@ async function doSync(silent) {
       setNotes: async remote => { S.notes = mergeSegments(S.notes, remote); await db.setKV('notes', S.notes); },
       setHt: async (list, sha) => { S.ht = list; S.htSha = sha; await db.setKV('ht', { list, sha }); },
     });
-    S.tracks = await db.allTracks();
+    S.tracks = await db.allTracks(); await lapNotes();
     S.settings.lastSync = Date.now(); await saveSettings();
     S.syncMsg = `Synchronisé : ${r.down} reçue${r.down > 1 ? 's' : ''}, ${r.up} envoyée${r.up > 1 ? 's' : ''}, ${r.del} supprimée${r.del > 1 ? 's' : ''}.`;
     if (!silent || r.down || r.del || r.segs || r.notes || r.ht) render(!!r.down && !S.segEdit && !S.edit);
@@ -1665,7 +1672,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.28 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.29 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -1799,7 +1806,7 @@ const ACTIONS = {
     if (n.q.way) { s.way = n.q.way; s.wayAuto = false; }
     endNote(n.id); await saveSegs(); await saveNotes(); toast(`Segment « ${s.name} » complété.`); render();
   },
-  noteshow: el => { const n = S.notes.find(x => x.id === el.dataset.id); S.tab = 'carte'; S.mapOf = 'sorties'; S.loopMap = false; render(); setTimeout(() => { map.setView(n.pos, 16); L.popup().setLatLng(n.pos).setContent(esc(noteWords(n.q) || n.text)).openOn(map); }, 50); },
+  noteshow: el => { const n = S.notes.find(x => x.id === el.dataset.id); S.tab = 'carte'; S.mapOf = 'sorties'; S.loopMap = false; render(); setTimeout(() => { map.setView(n.pos, 16); L.popup().setLatLng(n.pos).setContent(esc(noteWords(n.q) || n.text || 'Repère du Garmin')).openOn(map); }, 50); },
   notedel: async el => { if (!confirm('Effacer cette note ?')) return; endNote(el.dataset.id); await saveNotes(); render(); },
   idea: findIdeas,
   loops: () => { S.loopFavs = favsForLoops(); return genLoops(); },
