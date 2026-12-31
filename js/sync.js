@@ -69,7 +69,7 @@ async function putMany(cfg, files, message) {
 }
 
 /**
- * L = { tracks, bikes, bikesAt, defaults, tombs, segs, htSha, first (jamais synchronisé), setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs) }
+ * L = { tracks, bikes, bikesAt, defaults, tombs, segs, notes, htSha, first (jamais synchronisé), setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs), setNotes(notes) }
  * Renvoie { down, up, del, segs } (segs : des segments ont été reçus).
  */
 export async function syncNow(cfg, L) {
@@ -126,6 +126,11 @@ export async function syncNow(cfg, L) {
   const merged = mergeSegments(remote, L.segs), stamp = list => list.map(s => s.id + s.updatedAt).sort().join();
   if (stamp(merged) !== stamp(L.segs)) { await L.setSegs(remote); out.segs = true; }
   if (stamp(merged) !== stamp(remote)) await put(cfg, 'segments.json', { v: 1, segs: merged }, sf && sf.sha, 'Segments appréciés et mis à part');
+
+  // Notes prises sur place, encore à placer : même règle.
+  const nf = await gh(cfg, 'GET', 'notes.json'), rn = nf ? JSON.parse(b64d(nf.content)).notes || [] : [], mn = mergeSegments(rn, L.notes);
+  if (stamp(mn) !== stamp(L.notes)) { await L.setNotes(rn); out.notes = true; }
+  if (stamp(mn) !== stamp(rn)) await put(cfg, 'notes.json', { v: 1, notes: mn }, nf && nf.sha, 'Notes prises sur place');
 
   // 6. Séances de home trainer : écrites par la récupération Garmin, seulement lues ici.
   const hf = await gh(cfg, 'GET', 'seances.json');
