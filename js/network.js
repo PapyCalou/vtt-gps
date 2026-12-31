@@ -10,7 +10,7 @@ const AGAINST = 1.25;     // surcoût d'un tronçon pris à contresens du passag
 const SMOOTH = 2;         // passes de lissage de l'altitude entre mailles voisines
 const REUSE = 4;          // surcoût d'un tronçon déjà utilisé dans la boucle (pour éviter les allers-retours)
 const LIKED = 0.45;       // un tronçon apprécié « coûte » moins : la boucle fait volontiers un détour pour lui
-const AVOIDED = 20;       // un tronçon à ne pas prendre n'est emprunté que si le contourner est bien plus long
+const AVOIDED = 200;      // un tronçon interdit n'est emprunté que si le contourner est bien plus long
 
 const median = a => { a.sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
 
@@ -114,7 +114,7 @@ export function buildNetwork(tracks, segs = []) {
   if (cells.size) for (let i = 0; i < E; i++) {
     const u = from[i], v = to[i]; if (!len[i]) continue;
     const at = segmentsAt(cells, (lat[u] + lat[v]) / 2, (lon[u] + lon[v]) / 2, (X[v] - X[u]) / len[i], (Y[v] - Y[u]) / len[i]);
-    for (const k of at.values()) if (k && mark[i] !== 2) mark[i] = k === 'avoid' ? 2 : 1;
+    for (const { mark: k } of at.values()) if (k && mark[i] !== 2) mark[i] = k === 'avoid' ? 2 : 1;
     if (mark[i] === 2) cost[i] *= AVOIDED; else if (mark[i] === 1) cost[i] *= LIKED;
   }
   for (let i = 0; i < E; i++) if (mark[i] === 2 && mark[rev[i]] === 2) skip[from[i]] = skip[to[i]] = 1;

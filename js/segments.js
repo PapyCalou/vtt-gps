@@ -1,14 +1,40 @@
 // Segments : portions de sorties, conservées avec leur propre tracé, avec un avis pour chaque sens de passage.
 // { id, name, fwd, back, mark, type, trackId, pts: [[lat, lon, ele]], km, dplus, createdAt, updatedAt } ; un segment retiré devient { id, d: 1, updatedAt }.
-// fwd : avis dans le sens de la sortie, back : en sens inverse ; « like » (apprécié), « avoid » (à ne pas prendre) ou '' (sans avis).
+// fwd : avis dans le sens de la sortie, back : en sens inverse ; « like » (à privilégier), « avoid » (interdit : jamais proposé) ou '' (sans avis).
+// Qualificatifs facultatifs (voir QUALITIES) : level (nombre), tags (liste), way (type de voie) ; wayAuto : type de voie déduit d'OpenStreetMap, à confirmer.
 // mark résume les deux. Les segments de la version 3.10 n'ont que lui : apprécié valait dans le sens roulé, mis à part dans les deux.
 
 import { hav, cumKm } from './geo.js';
 
 export const MARKS = {
-  like:  { label: 'Apprécié',          color: '#0b9e4f' },
-  avoid: { label: 'À ne pas prendre', color: '#2b2b2b' },
+  like:  { label: 'À privilégier',color: '#0b9e4f' },
+  avoid: { label: 'Interdit',      color: '#2b2b2b' },
 };
+
+/** Qualificatifs d'un segment : { champ: [[valeur, libellé]] }. `level` suit l'échelle de difficulté de l'application (LEVELS). */
+export const QUALITIES = {
+  level: [[1, 'Facile'], [3, 'Difficile'], [4, 'Très difficile']],
+  tags:  [['agreable', 'Agréable'], ['vue', 'Joli point de vue']],
+  way:   [['single', 'Single'], ['dfci', 'DFCI / piste'], ['petite', 'Petite route'], ['dep', 'Départementale'], ['nat', 'Nationale']],
+};
+
+/** Ajoute ou retire un qualificatif ; level et way n'ont qu'une valeur, tags en accepte plusieurs. */
+export function toggleQuality(q, key, value) {
+  if (key === 'tags') { const t = q.tags || []; q.tags = t.includes(value) ? t.filter(x => x !== value) : [...t, value]; }
+  else q[key] = q[key] === value ? (key === 'level' ? null : '') : value;
+  if (key === 'way') q.wayAuto = false;
+}
+
+export const wayLabel = k => QUALITIES.way.find(w => w[0] === k)?.[1] || '';
+
+/** Type de voie d'après les étiquettes OpenStreetMap. Une piste (track) n'est pas toujours une DFCI : la carte ne le dit pas de façon fiable. */
+export function wayKind(tags) {
+  const h = /highway=(\w+)/.exec(tags)?.[1] || '';
+  if (/^(path|footway|bridleway|steps)$/.test(h)) return 'single';
+  if (h === 'track') return 'dfci';
+  if (/^(motorway|trunk|primary)/.test(h)) return 'nat';
+  return /^(secondary|tertiary)/.test(h) ? 'dep' : 'petite';
+}
 
 const KY = 110540, NEAR = 25;                 // à moins de 25 m, deux passages sont le même chemin
 const CLAT = 0.00025, CLON = 0.00035;         // mailles d'environ 28 m
@@ -94,7 +120,7 @@ export function indexSegments(segs) {
 }
 
 /**
- * Segments présents au point (lat, lon) pour un déplacement de direction (dx, dy), avec l'avis donné dans ce sens.
+ * Segments présents au point (lat, lon) pour un déplacement de direction (dx, dy), avec l'avis donné dans ce sens (mark) et la distance (d).
  * Le passage le plus proche décide du sens : dans une épingle, les deux branches vont en sens opposés.
  */
 export function segmentsAt(cells, lat, lon, dx, dy) {
@@ -105,27 +131,45 @@ export function segmentsAt(cells, lat, lon, dx, dy) {
     if (d > NEAR || Math.abs(dot) < 0.3 || near.get(c.s)?.d <= d) continue;   // un chemin qui ne fait que croiser le segment n'en fait pas partie
     near.set(c.s, { d, back: dot < 0 });
   }
-  return new Map([...near].map(([s, n]) => [s, markOf(s, n.back)]));
+  return new Map([...near].map(([s, n]) => [s, { mark: markOf(s, n.back), d: n.d }]));
 }
 
+// Un passage interdit doit suivre le segment (120 m d'affilée, ou l'essentiel d'un segment court) et de près :
+// croiser le segment, ou rouler sur une piste voisine, reste permis.
+const BAN_RUN = 120, BAN_NEAR = 16;
+
 /**
- * Ce qu'un tracé emprunte comme segments marqués : kilomètres appréciés, kilomètres à ne pas prendre dans ce sens (`bad` les détaille
- * par segment), segments parcourus au moins à moitié quel que soit le sens, et portions à surligner.
+ * Ce qu'un tracé emprunte comme segments marqués : kilomètres à privilégier (like), kilomètres interdits dans ce sens (avoid ; `bad` les
+ * détaille par segment), segments parcourus au moins à moitié quel que soit le sens (segs), et portions à surligner (parts).
  */
 export function measure(pts, segs) {
-  const cells = indexSegments(segs), m = { like: 0, avoid: 0, segs: [], parts: [], bad: new Map() }, per = new Map(); let cur = null;
+  const cells = indexSegments(segs), m = { like: 0, avoid: 0, segs: [], parts: [], bad: new Map() }, per = new Map();
   if (!cells.size) return m;
-  for (const r of resample(pts, 20)) {
-    const at = segmentsAt(cells, r[0], r[1], r[2], r[3]); let mark = null;
-    for (const [s, k] of at) {
+  const steps = resample(pts, 20), marks = steps.map(() => ''), runs = new Map();
+  const close = (s, run) => {
+    if (run.len < Math.min(BAN_RUN, s.km * 600) || run.d / run.at.length > BAN_NEAR) return;
+    for (const i of run.at) marks[i] = 'avoid';
+    m.bad.set(s, (m.bad.get(s) || 0) + run.len / 1000);
+  };
+  steps.forEach((r, i) => {
+    for (const [s, { mark, d }] of segmentsAt(cells, r[0], r[1], r[2], r[3])) {
       per.set(s, (per.get(s) || 0) + r[4]);
-      if (k === 'avoid') m.bad.set(s, (m.bad.get(s) || 0) + r[4] / 1000);
-      if (k && mark !== 'avoid') mark = k;
+      if (mark === 'like' && !marks[i]) marks[i] = 'like';
+      if (mark !== 'avoid') continue;
+      let run = runs.get(s);
+      if (run && i - run.at[run.at.length - 1] > 3) { close(s, run); run = null; }
+      if (!run) runs.set(s, run = { at: [], len: 0, d: 0 });
+      run.at.push(i); run.len += r[4]; run.d += d;
     }
+  });
+  for (const [s, run] of runs) close(s, run);
+  let cur = null;
+  steps.forEach((r, i) => {
+    const mark = marks[i];
     if (mark) m[mark] += r[4] / 1000;
     if (mark && cur?.mark === mark) cur.pts.push([r[0], r[1]]);
     else { cur = mark ? { mark, pts: [[r[0], r[1]]] } : null; if (cur) m.parts.push(cur); }
-  }
+  });
   m.parts = m.parts.filter(p => p.pts.length > 2);
   m.segs = [...per].filter(([s, d]) => d / 1000 >= s.km * 0.5).map(([s]) => s);
   return m;

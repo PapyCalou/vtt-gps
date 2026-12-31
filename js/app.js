@@ -1,5 +1,5 @@
 import { TYPES, LEVELS, analyse, difficulty, estimate, fmtDur, hav, cumKm, bearing, turn, heading } from './geo.js';
-import { MARKS, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, pointAt, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
+import { MARKS, QUALITIES, toggleQuality, wayKind, wayLabel, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, pointAt, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
 import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
 import { syncNow, askGarmin, garminAnswer } from './sync.js';
@@ -124,7 +124,7 @@ function visible() {
 // Parcours mémorisés, le dernier ajouté en premier.
 const plansShown = () => plans().filter(t => !S.pType || t.type === S.pType).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-/* ---------- Segments appréciés ou mis à part ---------- */
+/* ---------- Segments privilégiés, interdits, qualifiés ---------- */
 
 const segsOf = type => S.segs.filter(s => !s.d && (!type || s.type === type));
 const segSig = type => segsOf(type).map(s => s.id + s.updatedAt + markOf(s, false) + markOf(s, true)).join('|');
@@ -139,9 +139,14 @@ function marksOf(t) {
 }
 const marksScore = t => { const m = marksOf(t); return markScore(m.like / t.stats.km, m.avoid / t.stats.km); };
 function marksTags(t) {
-  const m = marksOf(t), tag = (k, km) => km >= 0.1 ? `<span class="tag mark" style="--mc:var(--${k})">${fr(km, 1)} km ${k === 'like' ? 'appréciés' : 'à éviter'}</span>` : '';
+  const m = marksOf(t), tag = (k, km) => km >= 0.1 ? `<span class="tag mark" style="--mc:var(--${k})">${fr(km, 1)} km ${k === 'like' ? 'privilégiés' : 'interdits'}</span>` : '';
   return tag('like', m.like) + tag('avoid', m.avoid);
 }
+
+// Un tracé qui emprunte un segment interdit n'est jamais proposé.
+const isBanned = t => marksOf(t).avoid > 0;
+const bannedError = () => Object.assign(new Error('interdit'), { status: 400, banned: true });
+const BANNED_MSG = 'Les boucles trouvées passaient toutes par un segment interdit. Essayez un autre départ, une autre direction ou une autre distance.';
 
 async function saveSegs() { await db.setKV('segs', S.segs); scheduleSync(); }
 
@@ -557,7 +562,7 @@ function viewPlans() {
   return `<div class="ph"><h1>Mes parcours</h1><span class="count">${all.length}</span><button class="btn" data-act="toideas">Créer une boucle</button><button class="btn primary" data-act="import">Importer des GPX</button></div>
   <p class="muted small">Les tracés gardés pour une prochaine sortie. Ils ne comptent ni dans vos sorties, ni dans les kilomètres de vos vélos.</p>
   ${types.length > 1 ? `<div class="chips">${chip('', 'Tous', 'var(--muted)')}${types.map(k => chip(k, TYPES[k].label, TYPES[k].color)).join('')}</div>` : ''}
-  ${list.length ? `<ul class="cards">${list.map(t => cardHtml(t)).join('')}</ul>`
+  ${list.length ? `<ul class="cards">${list.map(t => cardHtml(t, marksTags(t))).join('')}</ul>`
     : `<div class="empty"><p><b>Aucun parcours mémorisé.</b></p><p class="muted">Importez un fichier GPX, ou créez une boucle dans « Idées » puis touchez « Enregistrer ».</p></div>`}`;
 }
 
@@ -601,23 +606,34 @@ function bindProfile(t) {
 }
 
 // Un avis pour chaque sens : en descendant, en montant. `attr` désigne le segment, `get` donne l'avis actuel d'un sens.
-const waysHtml = (pts, attr, get) => waysOf(pts).map((w, n) => `<div class="way"><span>${w.label}</span><div class="seg3" role="group" aria-label="${w.label}">${[['like', 'Apprécié'], ['', 'Sans avis'], ['avoid', 'À ne pas prendre']]
-  .map(([k, label]) => `<button data-act="segway" ${attr} data-n="${n}" data-v="${k}" aria-pressed="${get(w, n) === k}">${label}</button>`).join('')}</div></div>`).join('');
+const waysHtml = (pts, attr, get) => waysOf(pts).map((w, n) => `<div class="way"><span>${w.label}</span><div class="seg3" role="group" aria-label="${w.label}">${[['like', 'Privilégier'], ['', 'Sans avis'], ['avoid', 'Interdire']]
+  .map(([k, label]) => `<button data-act="segway" ${attr} data-n="${n}" data-v="${k}" aria-pressed="${get(w, n) === k}">${label}</button>`).join('')}</div></div>`).join('')
+  + (waysOf(pts).every((w, n) => get(w, n) === 'avoid') ? '' : `<button class="btn ban" data-act="segban" ${attr}>Interdire dans les deux sens</button>`);
+
+// Qualificatifs : difficulté, agrément, type de voie. q : segment enregistré, ou choix en cours.
+const QUAL_TITLES = { level: 'Difficulté', tags: 'Impression', way: 'Type de voie' };
+const qualHtml = (q, attr) => Object.entries(QUALITIES).map(([key, list]) => `<div class="way"><span>${QUAL_TITLES[key]}${key === 'way' && q.way && q.wayAuto ? ' (d\'après la carte, à confirmer)' : ''}</span><div class="quals" role="group" aria-label="${QUAL_TITLES[key]}">${list
+  .map(([v, label]) => `<button data-act="segqual" ${attr} data-k="${key}" data-v="${v}" aria-pressed="${key === 'tags' ? !!q.tags?.includes(v) : q[key] === v}">${label}</button>`).join('')}</div></div>`).join('');
 
 function segRow(s) {
+  const attr = `data-id="${s.id}"`, open = S.segOpen === s.id;
+  const says = waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => { const k = markOf(s, w.back); return `<span class="tag mark" style="--mc:var(--${k})">${w.label} : ${MARKS[k].label.toLowerCase()}</span>`; });
+  const both = markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' ? ['<span class="tag mark" style="--mc:var(--avoid)">Interdit</span>'] : says;
+  const quals = [s.level != null && LEVELS[s.level]?.label, ...QUALITIES.tags.filter(([v]) => s.tags?.includes(v)).map(([, l]) => l), wayLabel(s.way)].filter(Boolean).map(l => `<span class="tag">${l}</span>`);
   return `<li><div class="card" style="--tc:var(--${mainMark(s) || 'muted'})">
     <input class="title-input seg-name" type="text" data-sn="${s.id}" id="sn-${s.id}" value="${esc(s.name)}" aria-label="Nom du segment">
     <span class="sub">${TYPES[s.type].label} · ${fr(s.km, 1)} km · ${fr(climb(s.pts))} m D+ · ${fr(climb([...s.pts].reverse()))} m D−</span>
-    ${waysHtml(s.pts, `data-id="${s.id}"`, w => markOf(s, w.back))}
-    <span class="foot"><button class="btn" data-act="segshow" data-id="${s.id}">Voir</button><button class="btn danger" data-act="segdel" data-id="${s.id}">Retirer</button></span></div></li>`;
+    ${both.length + quals.length ? `<span class="foot">${both.join('')}${quals.join('')}</span>` : ''}
+    ${open ? waysHtml(s.pts, attr, w => markOf(s, w.back)) + qualHtml(s, attr) : ''}
+    <span class="foot"><button class="btn" data-act="segopen" ${attr} aria-expanded="${open}">${open ? 'Terminé' : 'Modifier'}</button><button class="btn" data-act="segshow" ${attr}>Voir</button>${open ? `<button class="btn danger" data-act="segdel" ${attr}>Retirer</button>` : ''}</span></div></li>`;
 }
 
 function viewSegments() {
   const all = segsOf().sort((a, b) => a.name.localeCompare(b.name, 'fr')), part = (k, title) => { const l = all.filter(s => mainMark(s) === k); return l.length ? `<h2>${title}</h2><ul class="cards">${l.map(segRow).join('')}</ul>` : ''; };
   return `<button class="back" data-act="segback">‹ Toutes les sorties</button>
   <div class="ph"><h1>Mes segments</h1></div>
-  <p class="muted small">Les boucles proposées dans « Idées » passent de préférence par les segments appréciés, dans le sens que vous aimez, et contournent autant que possible ceux à ne pas prendre dans le sens indiqué.</p>
-  ${all.length ? part('like', 'Appréciés') + part('avoid', 'À ne pas prendre') + part('', 'Sans avis') : '<div class="empty"><p><b>Aucun segment pour l\'instant.</b></p><p class="muted">Ouvrez une sortie, puis touchez « Marquer un segment ».</p></div>'}`;
+  <p class="muted small">Les boucles proposées dans « Idées » passent de préférence par les segments à privilégier, dans le sens choisi. Un segment interdit n'est jamais proposé dans le sens interdit.</p>
+  ${all.length ? part('like', 'À privilégier') + part('avoid', 'Interdits') + part('', 'Sans avis') : '<div class="empty"><p><b>Aucun segment pour l\'instant.</b></p><p class="muted">Ouvrez une sortie, puis touchez « Marquer un segment ».</p></div>'}`;
 }
 
 function segInfo() {
@@ -637,6 +653,7 @@ function viewSegEdit(t) {
   <div class="seg-range"><label for="se-b">Fin</label><input type="range" id="se-b" data-se="b" min="0" max="${km}" step="0.02" value="${e.b}"></div>
   <p class="nums" id="seg-info">${segInfo()}</p>
   <div id="seg-ways">${segEditWays()}</div>
+  <div id="seg-quals">${qualHtml(e.q, '')}</div>
   <div class="field"><label for="se-name">Nom (facultatif)</label><input type="text" id="se-name" data-se="name" value="${esc(e.name)}" placeholder="Ex. : descente du vallon"></div>
   <button class="btn primary block" data-act="segsave">Enregistrer le segment</button>`;
 }
@@ -709,6 +726,7 @@ function viewIdeas() {
   </div>
   ${S.ideaFavs?.length ? `<h2>Dans vos favoris</h2>${ideaCards(S.ideaFavs)}` : ''}
   ${res ? (res.length ? `<h2>${S.ideaFavs?.length ? 'Vos autres sorties' : 'Les plus proches de votre demande'}</h2>${ideaCards(res)}` : S.ideaFavs?.length ? '' : `<div class="empty"><p class="muted">Aucune sortie ne convient. Élargissez la pratique ou le rayon.</p></div>`) : ''}
+  ${res && S.ideaBanned ? `<p class="muted small" style="margin-top:8px">${S.ideaBanned > 1 ? `${S.ideaBanned} sorties ou parcours laissés de côté : ils passent` : 'Une sortie ou un parcours laissé de côté : il passe'} par un segment interdit.</p>` : ''}
   ${loopsHtml()}
   ${loopFavsHtml()}`;
 }
@@ -716,7 +734,7 @@ function viewIdeas() {
 // Classe des sorties selon leur écart avec la demande (temps, ou distance et dénivelé).
 function rankIdeas(list) {
   const i = S.idea;
-  return list.map(t => {
+  return list.filter(t => !isBanned(t)).map(t => {
     if (i.mode === 'dur') { const d = durOf(t); return { t, s: Math.abs(d / 3600 - +i.dur) / +i.dur, why: gapTag(d, +i.dur) }; }
     const gk = t.stats.km - +i.km, gd = i.dp ? (t.stats.dplus || 0) - +i.dp : 0;
     return { t, s: Math.abs(gk) / +i.km + (i.dp ? Math.abs(gd) / +i.dp : 0), why: `${gk >= 0 ? '+' : '−'} ${fr(Math.abs(gk), 1)} km${i.dp ? `, ${gd >= 0 ? '+' : '−'} ${fr(Math.abs(gd))} m` : ''}` };
@@ -744,6 +762,7 @@ function findIdeas() {
   if (i.near && !S.pos) { toast('Touchez d\'abord le bouton de localisation sur la carte.'); locate(); }
   let list = S.tracks.filter(t => !i.type || t.type === i.type);
   if (i.near && S.pos) list = list.filter(t => fromMe(t) <= +i.radius);
+  S.ideaBanned = list.filter(isBanned).length;
   const ranked = rankIdeas(list), liking = new Map(ranked.map(r => [r, r.s + marksScore(r.t) * 0.3]));
   S.ideaFavs = favIdeas(ranked);
   // Léger avantage aux sorties qui passent par des segments appréciés plutôt que mis à part.
@@ -900,7 +919,7 @@ async function brProfile(type, force) {
   if (j.error || !j.profileid) throw new Error('profil refusé : ' + j.error);       // sans « status » : on passe au calculateur de secours
   return (brIds[type] = j.profileid);
 }
-// Les segments mis à part deviennent des zones « coûteuses » de 20 m de rayon : le calcul les contourne, sans jamais rester bloqué.
+// Les segments interdits deviennent des zones très « coûteuses » de 20 m de rayon : le calcul les contourne sans rester bloqué, et un tracé qui y passe quand même est écarté ensuite.
 // Nature d'une voie d'après ses étiquettes OpenStreetMap : goudron ou non, rue de village ou non.
 const SOFT = /surface=(unpaved|gravel|fine_gravel|ground|dirt|earth|grass|compacted|sand|pebblestone|mud|rock|wood)|tracktype=grade[2-5]/;
 const isPaved = t => !SOFT.test(t) && (/surface=(asphalt|paved|concrete|paving_stones|sett|cobblestone)/.test(t) || /highway=(residential|living_street|unclassified|tertiary|secondary|primary|trunk|service|pedestrian)/.test(t));
@@ -908,7 +927,7 @@ const isStreet = t => /highway=(residential|living_street|pedestrian)/.test(t) &
 // block : tracés à quitter franchement, pour obtenir un vrai autre chemin.
 async function brRoute(type, pts, avoid, shun = [], block = []) {
   // Rues de village à contourner : zones « coûteuses » de 70 m de rayon, que le calcul évite s'il existe un autre chemin.
-  const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,40`).concat(shun.map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},70,40`), avoidPoints(block, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`)).join('|');
+  const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`).concat(shun.map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},70,40`), avoidPoints(block, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`)).join('|');
   const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson${BR_PROFILE[type].opts || ''}${nogos ? '&nogos=' + nogos : ''}`);
   let r = await ask(await brProfile(type));
   if (!r.ok && !BR_PROFILE[type].builtin) {
@@ -931,7 +950,7 @@ async function brRoute(type, pts, avoid, shun = [], block = []) {
   return f.geometry.coordinates.map(c => {
     const m = rows[row], t = m?.[tags] || '';
     if (m && Math.abs(+m[lon] - c[0] * 1e6) < 1.5 && Math.abs(+m[lat] - c[1] * 1e6) < 1.5) row++;
-    return [c[1], c[0], c[2], { town: /estimated_town_class=[1-6]/.test(t), road: isPaved(t), street: isStreet(t) }];
+    return [c[1], c[0], c[2], { town: /estimated_town_class=[1-6]/.test(t), road: isPaved(t), street: isStreet(t), kind: wayKind(t) }];
   });
 }
 
@@ -941,16 +960,34 @@ const inDir = (s, start, goal) => goal.dir == null || turn(bearing(start, s.pts[
 const firstRadius = goal => goal.km * 1000 / (2 * Math.PI * 1.4);
 /** Kilomètres en grande ville et sur goudron, et rues de village à plus de 600 m du départ (celles du départ sont inévitables). */
 function wayKinds(coords, start) {
-  const streets = []; let town = 0, road = 0, since = 1e9;
+  const streets = [], kinds = {}; let town = 0, road = 0, since = 1e9;
   for (let i = 1; i < coords.length; i++) {
     const c = coords[i], d = hav(coords[i - 1], c), k = c[3];
+    kinds[k.kind] = (kinds[k.kind] || 0) + d / 1000;
     if (k.town) town += d / 1000;
     if (k.road) road += d / 1000;
     if (!k.street) { since = 1e9; continue; }
     since += d;
     if (since >= 110 && hav(c, start) > 600) { streets.push([c[0], c[1]]); since = 0; }
   }
-  return { town, road, streets };
+  return { town, road, streets, kinds };
+}
+/** Répartition d'une boucle par type de voie, du plus long au plus court ; vide si le calculateur ne la donne pas. */
+const kindsHtml = l => { const all = Object.values(l.kinds || {}).reduce((n, v) => n + v, 0); return all ? `<span class="sub">${QUALITIES.way.map(([k, label]) => [l.kinds[k] || 0, label]).filter(([v]) => v / all >= 0.01).sort((a, b) => b[0] - a[0]).map(([v, label]) => `${label} ${Math.round(v / all * 100)} %`).join(' · ')}</span>` : ''; };
+
+// Type de voie d'un segment, demandé une fois à OpenStreetMap par le calculateur d'itinéraires ; proposé, jamais imposé.
+const wayAsked = new Set();
+async function guessWay(s) {
+  if (s.way || wayAsked.has(s.id) || !navigator.onLine) return;
+  wayAsked.add(s.id);
+  try {
+    const route = await brRoute(s.type, viaPoints(s, s.km), []), { kinds } = wayKinds(route, route[0]), all = Object.values(kinds).reduce((n, v) => n + v, 0);
+    const [kind, km] = Object.entries(kinds).sort((a, b) => b[1] - a[1])[0];
+    // Seulement si le calcul a bien suivi le segment et qu'un type de voie domine.
+    if (s.d || s.way || all > s.km * 1.4 || km < all * 0.6 || !measure(route, [s]).segs.length) return;
+    Object.assign(s, { way: kind, wayAuto: true, updatedAt: Date.now() }); await saveSegs();
+    if (!S.segEdit && !S.edit && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) render();
+  } catch (_) { /* hors ligne ou service occupé : le type de voie reste à indiquer à la main */ }
 }
 const townShare = l => (l.town || 0) / l.stats.km;
 const roadShare = l => (l.road || 0) / l.stats.km;      // part de goudron (0 si le calculateur de secours ne la donne pas)
@@ -1011,25 +1048,29 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
     try { loop = await trace(); }
     catch (e) { if (best) break; throw e; }          // l'ajustement a échoué : la boucle précédente reste valable
     // Le calculateur ne connaît pas le sens interdit d'un segment : s'il l'a pris à contresens de l'avis donné, on recalcule en le contournant.
-    const hits = [...marksOf(loop).bad].filter(([s, d]) => d >= 0.08 && !avoid.includes(s)).map(([s]) => s);
+    const hits = [...marksOf(loop).bad.keys()];
     if (hits.length) {
-      const before = avoid, better = async () => { try { const other = await trace(); if (marksOf(other).avoid < marksOf(loop).avoid - 0.05) loop = other; } catch (_) { /* la boucle reste, avec sa mention « à éviter » */ } };
-      avoid = before.concat(hits); await better();
+      const before = avoid, better = async () => { try { const other = await trace(); if (marksOf(other).avoid < marksOf(loop).avoid - 0.05) loop = other; } catch (_) { /* on essaie autrement */ } };
+      if (hits.some(s => !before.includes(s))) { avoid = [...new Set([...before, ...hits])]; await better(); }
+      // Un point de passage tombé sur le segment interdit, ou tout près, y ramène toujours le calcul : on s'en passe.
+      const free = way.filter(p => hits.every(s => Math.min(...s.pts.map(q => hav(p, q))) > 400));
+      if (isBanned(loop) && free.length && free.length < way.length) { const all = way; way = free; await better(); if (isBanned(loop)) way = all; }
       // Contournement impossible : la même boucle dans l'autre sens, sauf si elle suit un segment apprécié dans un sens précis.
-      if (marksOf(loop).avoid >= 0.08 && !liked.length) { avoid = before; way = [...way].reverse(); await better(); }
+      if (isBanned(loop) && !liked.length && hits.every(s => markOf(s, false) !== markOf(s, true))) { avoid = before; way = [...way].reverse(); await better(); }
     }
     // La boucle traverse un village par ses rues : second calcul en les contournant, gardé s'il y a nettement moins de goudron sans trop changer la longueur.
     if (type !== 'route' && loop.streets && loop.streets.length >= 3) {
       try {
         const other = await trace(loop.streets.slice(0, 40));
-        if (roadShare(other) < roadShare(loop) - 0.03 && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15 && marksOf(other).avoid <= marksOf(loop).avoid + 0.05) loop = other;
+        if (roadShare(other) < roadShare(loop) - 0.03 && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15 && marksOf(other).avoid <= marksOf(loop).avoid) loop = other;
       } catch (_) { /* la boucle d'origine reste valable */ }
     }
-    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + marksOf(loop).avoid / loop.stats.km * 3 + townShare(loop) + loop.overlap * 0.8 + (type === 'route' ? 0 : roadShare(loop) * 0.6);
+    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + (isBanned(loop) ? 10 : 0) + townShare(loop) + loop.overlap * 0.8 + (type === 'route' ? 0 : roadShare(loop) * 0.6);
     if (miss < bestGap) { best = loop; bestGap = miss; }
-    if (gap < (goal.hours ? 0.1 : 0.2)) break;
+    if (gap < (goal.hours ? 0.1 : 0.2) && !isBanned(loop)) break;
     radius *= Math.max(0.4, Math.min(2.5, 1 / ratio));
   }
+  if (isBanned(best)) throw bannedError();
   // Presque tout était en aller-retour : mieux vaut essayer ailleurs que proposer un bout de chemin.
   if (goal.ratio(best.stats) < 0.5) { const e = new Error('aller-retour'); e.status = 400; e.detail = 'seulement des allers-retours dans cette direction'; throw e; }
   return best;
@@ -1060,7 +1101,9 @@ function composeFor(net, node, type, goal) {
     const r = goal.ratio(loops[0].stats);
     if (Math.abs(r - 1) > 0.05) loops.push(...compose(goal.km / r));
   }
-  return loops.sort((a, b) => score(a) - score(b));
+  const free = loops.filter(l => !isBanned(l));
+  goal.banned = loops.length > 0 && !free.length;
+  return free.sort((a, b) => score(a) - score(b));
 }
 
 // Compose des boucles en enchaînant des tronçons de sorties déjà enregistrées.
@@ -1070,6 +1113,7 @@ function genKnownLoops(type, start, goal, dp, fail) {
   const near = nearest(net, start);
   if (near.dist > 400) return false;
   const loops = composeFor(net, near.node, type, goal);
+  if (!loops.length && goal.banned) return fail(BANNED_MSG);
   if (!loops.length && goal.dir != null) return fail(`Vos tracés ne permettent pas de boucle de cette longueur vers ${dirName(goal.dir)} depuis ce point. Essayez une autre direction, ou choisissez « Mélange ».`);
   if (!loops.length) return fail('Vos tracés ne permettent pas de boucle de cette longueur depuis ce point. Essayez une sortie plus courte ou un autre départ.');
   const score = l => Math.abs(goal.ratio(l.stats) - 1) + l.overlap * 1.5 + marksScore(l) + dirScore(l, goal.dir) + (dp ? Math.abs((l.stats.dplus || 0) - dp) / dp : 0);
@@ -1148,6 +1192,7 @@ async function genAround(type, goal, fail) {
       if (l) { l.from = d.label; l.fromKm = hav(S.pos, d.p) / 1000; loops.push(l); }
     } catch (e) { lastErr = e; if (!e.status && engine === 'brouter') { engine = 'valhalla'; n--; } }
   }
+  if (!loops.length && (lastErr?.banned || goal.banned)) return fail(BANNED_MSG);
   if (!loops.length && !lastErr && goal.dir != null) return fail(`Aucune boucle de cette longueur ne part vers ${dirName(goal.dir)} depuis ces départs. Essayez une autre direction ou agrandissez le rayon.`);
   if (!loops.length) return fail(lastErr && !lastErr.status ? 'Le service de calcul est injoignable. Vérifiez votre connexion.'
     : 'Aucune boucle de cette longueur n\'a pu être tracée depuis ces départs. Essayez une autre distance.');
@@ -1192,13 +1237,15 @@ async function genLoops() {
   const ok = [];
   // Trois essais (en éventail si une direction est choisie), puis un ou deux de plus si le relief ou la ville a gâché des boucles.
   const aims = goal.dir == null ? await openAims(start, goal, 4, aim ? bearing(start, aim) : null) : [0, -30, 30, -15, 15].map(a => goal.dir + a);
-  let lastErr = null, engine = 'brouter';
+  const tries = aims.length; let lastErr = null, engine = 'brouter';
   for (let n = 0; n < aims.length; n++) {
     if (n > 2 && ok.filter(l => offDir(l, goal.dir) <= DIR_MAX && townShare(l) <= TOWN_MAX).length > 2) break;
     progress(n / aims.length, n > 2 ? 'Encore un essai pour une meilleure boucle…' : `Boucle ${n + 1} sur 3 : recherche de sentiers pour environ ${goal.hours ? fmtDur(goal.hours * 3600) : fr(goal.km) + ' km'}…`, (n + 1) / aims.length);
     try { ok.push(await makeLoop(type, start, goal, aims[n], n % 2 === 0, engine, mixNet)); }
     catch (e) {
       lastErr = e;
+      // Direction barrée par un segment interdit : on en essaie une autre, deux fois au plus.
+      if (e.banned && aims.length < tries + 2) aims.push(aims[n] + (goal.dir == null ? 45 : 20));
       // Serveur de sentiers injoignable : on bascule sur le calculateur de secours pour le reste de la recherche.
       if (!e.status && engine === 'brouter') { engine = 'valhalla'; n--; }
     }
@@ -1206,7 +1253,7 @@ async function genLoops() {
   S.loopEngine = engine;
   if (!ok.length) {
     const e = lastErr || {};
-    return fail(e.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.'
+    return fail(e.banned ? BANNED_MSG : e.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.'
       : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.' + (e.detail ? ' (Réponse du service : ' + String(e.detail).trim().slice(0, 160) + ')' : '')
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
   }
@@ -1278,7 +1325,9 @@ async function findWay(newVia) {
     const cand = splice(e, e.a, e.b, route), gap = Math.max(...e.via.map(p => Math.min(...route.map(q => hav(p, q)))), 0);
     if (e.tried.some(old => samePath({ old, part: cand.part }))) { e.busy = false; e.msg = 'Pas d\'autre proposition ici. Touchez la carte pour choisir par où passer.'; return render(); }
     e.cand = cand;
-    if (gap > 200) e.msg = 'Un de vos points n\'est pas sur un chemin qui passe : le tracé s\'en approche seulement. Zoomez pour viser plus juste.';
+    const bans = [...measure(cand.part, segsOf(e.type)).bad.keys()];
+    if (bans.length) e.msg = `Attention : ce chemin passe par ${bans.length > 1 ? 'des segments interdits' : `« ${bans[0].name} », un segment interdit`}.`;
+    else if (gap > 200) e.msg = 'Un de vos points n\'est pas sur un chemin qui passe : le tracé s\'en approche seulement. Zoomez pour viser plus juste.';
     else if (!e.via.length && samePath(cand)) { e.cand = null; e.msg = 'Aucun autre chemin trouvé ici. Touchez la carte à l\'endroit où vous voulez passer.'; }
   } catch (err) {
     if (e.run !== run) return;
@@ -1369,7 +1418,7 @@ function loopsHtml() {
   </div>
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
-      <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>
+      <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>${kindsHtml(l)}
       <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % repris en sens inverse</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
         ${n === S.loopSel ? slopeLegend(l) : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
@@ -1528,7 +1577,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.26 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.27 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
@@ -1590,9 +1639,9 @@ const ACTIONS = {
   htview: el => { S.htView = el.dataset.v; S.htYear = ''; S.htMax = 20; render(); },
   htmore: () => { S.htMax += 40; render(); },
   htbike: () => { S.htOpen = false; S.tab = 'velos'; S.editBike = 'new'; S.newBikeType = 'ht'; render(true); },
-  segs: () => { S.segList = true; render(true); },
+  segs: async () => { S.segList = true; render(true); for (const s of segsOf()) await guessWay(s); },
   segback: () => { S.segList = false; render(true); },
-  segnew: () => { const c = cumKm(S.tracks.find(t => t.id === S.sel).pts); S.segEdit = { a: 0, b: c[c.length - 1], next: 'a', name: '', v: ['', ''] }; render(true); },
+  segnew: () => { const c = cumKm(S.tracks.find(t => t.id === S.sel).pts); S.segEdit = { a: 0, b: c[c.length - 1], next: 'a', name: '', v: ['', ''], q: { level: null, tags: [], way: '' } }; render(true); },
   segcancel: () => { S.segEdit = null; render(true); },
   // Avis d'un sens : sur un segment enregistré, ou sur celui en cours de choix (sans id).
   segway: async el => {
@@ -1602,13 +1651,24 @@ const ACTIONS = {
     next[waysOf(s.pts)[n].back ? 'back' : 'fwd'] = v;
     Object.assign(s, next, { updatedAt: Date.now() }); s.mark = mainMark(s); await saveSegs(); render();
   },
+  segban: async el => {
+    if (!el.dataset.id) { S.segEdit.v = ['avoid', 'avoid']; $('#seg-ways').innerHTML = segEditWays(); return; }
+    const s = S.segs.find(x => x.id === el.dataset.id);
+    Object.assign(s, { fwd: 'avoid', back: 'avoid', mark: 'avoid', updatedAt: Date.now() }); await saveSegs(); render();
+  },
+  segqual: async el => {
+    const { id, k } = el.dataset, v = k === 'level' ? +el.dataset.v : el.dataset.v;
+    if (!id) { toggleQuality(S.segEdit.q, k, v); $('#seg-quals').innerHTML = qualHtml(S.segEdit.q, ''); return; }
+    const s = S.segs.find(x => x.id === id); toggleQuality(s, k, v); s.updatedAt = Date.now(); await saveSegs(); render();
+  },
+  segopen: el => { S.segOpen = S.segOpen === el.dataset.id ? null : el.dataset.id; render(); },
   segsave: async () => {
     const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), pts = segRange(), now = Date.now();
     if (e.b - e.a < 0.05) return toast('Ce segment est trop court : écartez le début et la fin.');
-    if (!e.v[0] && !e.v[1]) return toast('Donnez votre avis pour au moins un sens.');
+    if (!e.v[0] && !e.v[1] && e.q.level == null && !e.q.tags.length && !e.q.way) return toast('Donnez un avis ou un qualificatif.');
     const dir = {}; waysOf(pts).forEach((w, n) => { dir[w.back ? 'back' : 'fwd'] = e.v[n]; });
-    const s = { id: uid(), name: e.name.trim() || `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, ...dir, mark: mainMark(dir), type: t.type, trackId: t.id, pts, km: +(e.b - e.a).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
-    S.segs.push(s); S.segEdit = null; await saveSegs(); toast('Segment enregistré.'); render(true);
+    const s = { id: uid(), name: e.name.trim() || `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, ...dir, mark: mainMark(dir), ...e.q, type: t.type, trackId: t.id, pts, km: +(e.b - e.a).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
+    S.segs.push(s); S.segEdit = null; await saveSegs(); guessWay(s); toast('Segment enregistré.'); render(true);
   },
   segshow: el => {
     const s = S.segs.find(x => x.id === el.dataset.id); S.segFit = s.id;
