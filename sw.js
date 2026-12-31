@@ -1,7 +1,7 @@
 // Service worker : l'application s'ouvre même sans réseau (les fonds de carte, eux, demandent une connexion).
-const CACHE = 'vtt-gps-v27';
+const CACHE = 'vtt-gps-v28';
 const SHELL = ['./', 'index.html', 'app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/geo.js', 'js/gpx.js', 'js/db.js', 'js/sync.js', 'js/network.js', 'js/regions.js', 'js/segments.js', 'js/spurs.js', 'js/edit.js', 'js/trainer.js', 'data/regions.json', 'profiles/mtb.brf', 'profiles/gravel.brf', 'profiles/hiking-mountain.brf',
+  'js/app.js', 'js/geo.js', 'js/gpx.js', 'js/db.js', 'js/sync.js', 'js/network.js', 'js/regions.js', 'js/segments.js', 'js/spurs.js', 'js/edit.js', 'js/note.js', 'js/trainer.js', 'data/regions.json', 'profiles/mtb.brf', 'profiles/gravel.brf', 'profiles/hiking-mountain.brf',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css',
   'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 
@@ -12,14 +12,21 @@ self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 // Réseau d'abord (pour toujours avoir la dernière version), cache en secours hors ligne.
+// Réseau trop faible, comme en forêt : si la page n'arrive pas en 4 s, tout le lancement se fait depuis le cache.
+const WAIT = 4000; let weakUntil = 0;
+const cached = req => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('index.html'));
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  e.respondWith(
+  if (Date.now() < weakUntil) return e.respondWith(cached(e.request));
+  const net =
     // « no-cache » : toujours revalider auprès du serveur, pour qu'une mise à jour apparaisse dès le premier rechargement.
     fetch(e.request, { cache: 'no-cache' }).then(r => {
       if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
       return r;
-    }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('index.html')))
-  );
+    }).catch(() => cached(e.request));
+  if (e.request.mode !== 'navigate') return e.respondWith(net);
+  const slow = new Promise(res => setTimeout(res, WAIT)).then(() => caches.match('index.html')).then(r => { if (!r) return net; weakUntil = Date.now() + 30000; return r; });
+  let done = false; net.then(() => { done = true; });
+  e.respondWith(Promise.race([net, slow.then(r => { if (done) weakUntil = 0; return r; })]));
 });

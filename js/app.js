@@ -6,6 +6,7 @@ import { syncNow, askGarmin, garminAnswer } from './sync.js';
 import { buildNetwork, nearest, composeLoops, along, markScore } from './network.js';
 import { trimSpurs, overlapOf } from './spurs.js';
 import { splice } from './edit.js';
+import { parseNote, parseSiri, noteWords, ridesAt, spanAt, votes } from './note.js';
 import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { loadRegions, placeOf } from './regions.js';
 
@@ -27,6 +28,7 @@ const S = {
   f: { ...NO_FILTER, sort: 'date' },
   idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '' }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null, picking: null,
+  notes: [], note: null,
   edit: null, pType: '', mapOf: 'sorties',
 };
 
@@ -160,6 +162,84 @@ function segTap(p) {
 function segRange() {
   const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel);
   return slice(t.pts, cumKm(t.pts), e.a, e.b);
+}
+
+/* ---------- Noter ici : avis donné sur place, placé sur la sortie au retour ---------- */
+
+const openNotes = () => S.notes.filter(n => !n.d).sort((a, b) => a.at - b.at);
+async function saveNotes() { await db.setKV('notes', S.notes); scheduleSync(); }
+const endNote = id => { const k = S.notes.findIndex(n => n.id === id); if (k >= 0) S.notes[k] = { id, d: 1, updatedAt: Date.now() }; };
+
+// S.note : note en cours. `set` garde ce qui a été touché à la main, qui l'emporte sur ce qui est compris dans la phrase.
+const noteQ = () => ({ ...parseNote(S.note.text), ...S.note.set });
+let noteWatch = null;
+function noteGps() {
+  const n = S.note, show = (msg, bad) => { n.gps = msg; n.bad = bad; const el = $('#note-gps'); if (S.note === n && el) { el.textContent = msg; el.classList.toggle('edit-msg', !!bad); $('#note-retry').hidden = !bad; } };
+  noteStop(); show('Recherche de votre position…');
+  if (!navigator.geolocation) return show('La localisation n\'est pas disponible sur cet appareil.', true);
+  noteWatch = navigator.geolocation.watchPosition(g => {
+    if (S.note !== n) return;
+    const acc = Math.round(g.coords.accuracy);
+    if (!n.pos || acc < n.acc) { n.pos = [+g.coords.latitude.toFixed(6), +g.coords.longitude.toFixed(6)]; n.acc = acc; S.pos = n.pos; showPos(); }
+    show(`Position trouvée, à ${n.acc} m près.`);
+    if (n.acc <= 10) noteStop();                            // assez précis : on ménage la batterie
+    if (n.wait) saveNote();
+  }, () => { if (n.pos) return; n.wait = false; noteStop(); show('Position introuvable. Vérifiez que la localisation est autorisée, puis réessayez à découvert.', true); }, { enableHighAccuracy: true, timeout: 60000, maximumAge: 5000 });
+}
+function noteStop() { if (noteWatch != null) navigator.geolocation.clearWatch(noteWatch); noteWatch = null; }
+
+async function saveNote() {
+  const n = S.note, q = noteQ(), text = n.text.trim();
+  if (!text && !noteWords(q)) return toast('Dites quelque chose ou touchez un bouton.');
+  if (!n.pos) { if (n.bad) noteGps(); n.wait = true; $('#note-save').textContent = 'Enregistrement dès que la position est trouvée…'; return; }
+  noteStop(); S.note = null;
+  S.notes.push({ id: uid(), at: n.at, pos: n.pos, acc: n.acc, text, q, updatedAt: Date.now() });
+  try { await saveNotes(); toast('Noté. Vous le placerez sur la sortie au retour.'); } catch (_) { toast('La note n\'a pas pu être enregistrée sur cet appareil.'); }
+  render(true);
+}
+
+// Notes dictées à Siri : le raccourci les ajoute à un fichier texte, relu en entier à chaque fois ; celles déjà reçues sont ignorées.
+async function importNotes(text) {
+  const { notes, bad } = parseSiri(text), fresh = notes.filter(n => !S.notes.some(x => x.id === n.id));
+  if (fresh.length) { S.notes.push(...fresh); await saveNotes(); }
+  toast((fresh.length ? `${plural(fresh.length, 'note')} de Siri à placer.` : notes.length ? 'Ces notes sont déjà dans l\'application.' : 'Aucune note trouvée dans ce fichier.') + (bad ? ` ${plural(bad, 'ligne')} illisible${bad > 1 ? 's' : ''}.` : ''));
+  S.tab = 'sorties'; S.sel = null; render(true);
+}
+
+const NOTE_CHIPS = [['level', 1, 'Facile'], ['level', 3, 'Difficile'], ['level', 4, 'Très difficile'], ['tags', 'agreable', 'Agréable'], ['tags', 'vue', 'Point de vue'], ['way', 'single', 'Single'], ['way', 'dfci', 'DFCI']];
+const NOTE_WAYS = [['down', 'En descente'], ['up', 'En montée']];
+function noteButtons() {
+  const q = noteQ(), on = (k, v) => k === 'tags' ? !!q.tags?.includes(v) : q[k] === v;
+  return `<div class="note-chips">${NOTE_CHIPS.map(([k, v, label]) => `<button data-act="noteset" data-k="${k}" data-v="${v}" aria-pressed="${on(k, v)}">${label}</button>`).join('')}</div>
+  ${NOTE_WAYS.map(([k, label]) => `<div class="way"><span>${label}</span><div class="seg3" role="group" aria-label="${label}">${[['like', 'Privilégier'], ['', 'Sans avis'], ['avoid', 'Interdire']]
+    .map(([v, l]) => `<button data-act="noteset" data-k="${k}" data-v="${v}" aria-pressed="${(q[k] || '') === v}">${l}</button>`).join('')}</div></div>`).join('')}`;
+}
+function viewNote() {
+  const n = S.note;
+  return `<button class="back" data-act="notecancel">‹ Annuler</button>
+  <h1>Noter ici</h1>
+  <p class="small"><span id="note-gps"${n.bad ? ' class="edit-msg"' : ''}>${esc(n.gps)}</span> <button class="link" id="note-retry" data-act="noteretry"${n.bad ? '' : ' hidden'}>Réessayer</button></p>
+  <label for="note-text">Touchez le micro du clavier et parlez</label>
+  <textarea id="note-text" rows="3" placeholder="Ex. : super single, très difficile, à interdire en montée">${esc(n.text)}</textarea>
+  <div id="note-btns">${noteButtons()}</div>
+  <button class="btn primary block" id="note-save" data-act="notesave">Enregistrer</button>`;
+}
+
+// Notes en attente, en haut des sorties : à placer sur la trace du jour, ou sur un segment déjà connu à cet endroit.
+function notesHtml() {
+  const list = openNotes(); if (!list.length) return '';
+  const when = n => new Date(n.at).toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  return `<div class="box ask"><p><b>${plural(list.length, 'note')} à placer</b></p><p class="muted small">Un avis compte dans les boucles proposées une fois placé sur un segment.</p>
+  ${list.map(n => {
+    const at = ridesAt(n, S.tracks), best = at[0], seg = segNear(n), words = noteWords(n.q);
+    return `<div class="note"><p><b>${esc(words || n.text)}</b></p>${words && n.text ? `<p class="small">« ${esc(n.text)} »</p>` : ''}<p class="muted small">${when(n)}${best?.same ? '' : best ? '. La sortie de ce jour n\'est pas encore arrivée.' : '. Aucune trace ne passe encore ici : attendez l\'arrivée de la sortie Garmin.'}</p>
+      <div class="row">${best ? `<button class="btn${best.same ? ' primary' : ''}" data-act="noteplace" data-id="${n.id}" data-t="${best.t.id}">Placer sur « ${esc(best.t.name)} »</button>` : ''}${seg ? `<button class="btn" data-act="noteseg" data-id="${n.id}" data-s="${seg.id}">Compléter le segment « ${esc(seg.name)} »</button>` : ''}<button class="btn" data-act="noteshow" data-id="${n.id}">Voir</button><button class="btn danger" data-act="notedel" data-id="${n.id}">Effacer</button></div></div>`;
+  }).join('')}</div>`;
+}
+function segNear(n) {
+  let best = null;
+  for (const s of segsOf()) { if (hav(s.pts[0], n.pos) > s.km * 1000 + 100) continue; const d = kmNear(s.pts, cumKm(s.pts), n.pos).d; if (d <= Math.max(30, Math.min(60, n.acc)) && (!best || d < best.d)) best = { s, d }; }
+  return best?.s;
 }
 
 /* ---------- Enregistrement ---------- */
@@ -339,6 +419,9 @@ function locate(forFilter = false) {
 // Un fichier horodaté est une activité, sauf s'il est importé depuis « Parcours » : c'est alors un tracé à suivre, même enregistré par quelqu'un d'autre.
 async function importFiles(files) {
   if (S.edit) return toast('Terminez d\'abord la modification en cours.');
+  const txt = files.filter(f => /\.(txt|text)$/i.test(f.name) || f.type === 'text/plain'); files = files.filter(f => !txt.includes(f));
+  for (const f of txt) await importNotes(await f.text());
+  if (!files.length) return;
   let added = 0, planned = 0, dup = 0, bad = 0; const fresh = [], asPlan = S.tab === 'parcours';
   for (const file of files) {
     try {
@@ -397,7 +480,7 @@ async function shareTrack(t) {
 
 function backup() {
   const s = { ...S.settings, gh: { ...S.settings.gh, token: '' }, orsKey: '' };
-  download(new Blob([JSON.stringify({ app: 'vtt-gps', v: 1, date: new Date().toISOString(), tracks: S.tracks, bikes: S.bikes, segs: S.segs, settings: s })], { type: 'application/json' }),
+  download(new Blob([JSON.stringify({ app: 'vtt-gps', v: 1, date: new Date().toISOString(), tracks: S.tracks, bikes: S.bikes, segs: S.segs, notes: S.notes, settings: s })], { type: 'application/json' }),
     `vtt-gps-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`);
 }
 async function restore(file) {
@@ -412,6 +495,7 @@ async function restore(file) {
     }
     if (!S.bikes.length && d.bikes?.length) { S.bikes = d.bikes; S.settings.defaults = d.settings?.defaults || {}; await saveBikes(); }
     if (Array.isArray(d.segs)) { S.segs = mergeSegments(S.segs, d.segs); await saveSegs(); }
+    if (Array.isArray(d.notes)) { S.notes = mergeSegments(S.notes, d.notes); await saveNotes(); }
     toast(`${n} sortie${n > 1 ? 's' : ''} restaurée${n > 1 ? 's' : ''}.`); render(true);
   } catch (e) { toast('Ce fichier n\'est pas une sauvegarde VTT-GPS.'); }
 }
@@ -422,16 +506,17 @@ async function doSync(silent) {
   S.syncMsg = 'Synchronisation en cours…'; if (!silent) render();
   try {
     const r = await syncNow(g, {
-      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs, htSha: S.htSha, first: !S.settings.lastSync,
+      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs, notes: S.notes, htSha: S.htSha, first: !S.settings.lastSync,
       putTrack: t => db.putTrack(t), delTrack: id => db.delTrack(id),
       setBikes: async (b, at, def) => { S.bikes = b; S.settings.bikesAt = at; S.settings.defaults = def; await db.setKV('bikes', b); },
       setSegs: async remote => { S.segs = mergeSegments(S.segs, remote); await db.setKV('segs', S.segs); },
+      setNotes: async remote => { S.notes = mergeSegments(S.notes, remote); await db.setKV('notes', S.notes); },
       setHt: async (list, sha) => { S.ht = list; S.htSha = sha; await db.setKV('ht', { list, sha }); },
     });
     S.tracks = await db.allTracks();
     S.settings.lastSync = Date.now(); await saveSettings();
     S.syncMsg = `Synchronisé : ${r.down} reçue${r.down > 1 ? 's' : ''}, ${r.up} envoyée${r.up > 1 ? 's' : ''}, ${r.del} supprimée${r.del > 1 ? 's' : ''}.`;
-    if (!silent || r.down || r.del || r.segs || r.ht) render(!!r.down && !S.segEdit && !S.edit);
+    if (!silent || r.down || r.del || r.segs || r.notes || r.ht) render(!!r.down && !S.segEdit && !S.edit);
     return true;
   } catch (e) { S.syncMsg = 'Échec : ' + e.message; if (!silent) render(); return false; }
 }
@@ -503,8 +588,9 @@ function viewList() {
   const years = [...new Set(rides().map(t => (t.date || '').slice(0, 4)))].filter(Boolean).sort().reverse();
   const same = a => a.map(v => [v, v]);
   const chip = (v, label, color) => `<button class="chip" data-act="ftype" data-v="${v}" aria-pressed="${f.type === v}" style="--tc:${color}">${label}</button>`;
-  return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${rides().length}</span><button class="btn" data-act="segs">Segments</button>${S.ht.length ? '<button class="btn" data-act="ht">Home trainer</button>' : ''}<button class="btn primary" data-act="import">Importer des GPX</button></div>
-  ${askHtml()}
+  return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${rides().length}</span><button class="btn" data-act="segs">Segments</button>${S.ht.length ? '<button class="btn" data-act="ht">Home trainer</button>' : ''}<button class="btn primary" data-act="import">Importer</button></div>
+  <button class="btn primary block only-mobile notebtn" data-act="note">Noter le sentier où je suis</button>
+  ${notesHtml()}${askHtml()}
   <div class="chips">${chip('', 'Toutes', 'var(--muted)')}${Object.entries(TYPES).map(([k, T]) => chip(k, T.label, T.color)).join('')}<button class="chip favchip" data-act="ffav" aria-pressed="${f.fav}">★ Favoris</button></div>
   <div class="filters">
     ${sel('data-f="near" aria-label="Départ près de ma position"', f.near, [['', 'Départ : partout'], ...['5', '10', '20', '50'].map(k => [k, `À moins de ${k} km de moi`])], 'f-near')}
@@ -607,7 +693,9 @@ function segInfo() {
   return `<b>${fr(e.b - e.a, 1)}</b> km · <b>${fr(climb(pts))}</b> m D+ · <b>${fr(climb([...pts].reverse()))}</b> m D− <span class="muted">(du km ${fr(e.a, 1)} au km ${fr(e.b, 1)})</span>`;
 }
 
-const segEditWays = () => waysHtml(segRange(), '', (w, n) => S.segEdit.v[n]);
+// Avis venus d'une note : ils suivent le sens de la portion tant qu'on n'y a pas touché.
+function segVotes() { const e = S.segEdit, n = e.note && !e.touched && S.notes.find(x => x.id === e.note); if (n?.q) e.v = votes(n.q, segRange()); return e; }
+const segEditWays = () => segVotes() && waysHtml(segRange(), '', (w, n) => S.segEdit.v[n]);
 
 function viewSegEdit(t) {
   const e = S.segEdit, c = cumKm(t.pts), km = c[c.length - 1].toFixed(2);
@@ -1541,17 +1629,20 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.27 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.28 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
   const t = S.sel && S.tracks.find(x => x.id === S.sel);
   if (S.sel && !t) S.sel = null;
+  // Une phrase est peut-être en cours de dictée : ne pas remplacer la zone de saisie.
+  if (S.note && $('#note-text')) return;
+  document.body.classList.toggle('noting', !!S.note);
   if (!t) S.segEdit = null;
   document.body.dataset.tab = S.tab; document.body.classList.toggle('detail', !!t); document.body.classList.toggle('picking', !!S.picking); document.body.classList.toggle('editing', !!S.edit);
   for (const b of document.querySelectorAll('#tabs button')) b.setAttribute('aria-current', String(!t && b.dataset.tab === S.tab));
   const panel = $('#panel');
-  panel.innerHTML = S.picking ? viewPick() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.segList ? viewSegments() : viewList();
+  panel.innerHTML = S.note ? viewNote() : S.picking ? viewPick() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.segList ? viewSegments() : viewList();
   if (fit) panel.scrollTop = 0;
   setTimeout(() => { map.invalidateSize(); drawTracks(fit); if (t && !S.edit) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
 }
@@ -1610,13 +1701,13 @@ const ACTIONS = {
   // Avis d'un sens : sur un segment enregistré, ou sur celui en cours de choix (sans id).
   segway: async el => {
     const n = +el.dataset.n, v = el.dataset.v;
-    if (!el.dataset.id) { S.segEdit.v[n] = v; $('#seg-ways').innerHTML = segEditWays(); return; }
+    if (!el.dataset.id) { S.segEdit.touched = true; S.segEdit.v[n] = v; $('#seg-ways').innerHTML = segEditWays(); return; }
     const s = S.segs.find(x => x.id === el.dataset.id), next = { fwd: markOf(s, false), back: markOf(s, true) };
     next[waysOf(s.pts)[n].back ? 'back' : 'fwd'] = v;
     Object.assign(s, next, { updatedAt: Date.now() }); s.mark = mainMark(s); await saveSegs(); render();
   },
   segban: async el => {
-    if (!el.dataset.id) { S.segEdit.v = ['avoid', 'avoid']; $('#seg-ways').innerHTML = segEditWays(); return; }
+    if (!el.dataset.id) { S.segEdit.touched = true; S.segEdit.v = ['avoid', 'avoid']; $('#seg-ways').innerHTML = segEditWays(); return; }
     const s = S.segs.find(x => x.id === el.dataset.id);
     Object.assign(s, { fwd: 'avoid', back: 'avoid', mark: 'avoid', updatedAt: Date.now() }); await saveSegs(); render();
   },
@@ -1632,7 +1723,7 @@ const ACTIONS = {
     if (!e.v[0] && !e.v[1] && e.q.level == null && !e.q.tags.length && !e.q.way) return toast('Donnez un avis ou un qualificatif.');
     const dir = {}; waysOf(pts).forEach((w, n) => { dir[w.back ? 'back' : 'fwd'] = e.v[n]; });
     const s = { id: uid(), name: e.name.trim() || `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, ...dir, mark: mainMark(dir), ...e.q, type: t.type, trackId: t.id, pts, km: +(e.b - e.a).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
-    S.segs.push(s); S.segEdit = null; await saveSegs(); guessWay(s); toast('Segment enregistré.'); render(true);
+    S.segs.push(s); S.segEdit = null; if (e.note) { endNote(e.note); await saveNotes(); } await saveSegs(); guessWay(s); toast('Segment enregistré.'); render(true);
   },
   segshow: el => {
     const s = S.segs.find(x => x.id === el.dataset.id); S.segFit = s.id;
@@ -1644,6 +1735,36 @@ const ACTIONS = {
     if (!confirm(`Retirer le segment « ${S.segs[k].name} » ? La sortie n'est pas modifiée.`)) return;
     S.segs[k] = { id: S.segs[k].id, d: 1, updatedAt: Date.now() }; await saveSegs(); render();
   },
+  note: () => {
+    if (S.note) return;
+    S.note = { at: Date.now(), pos: null, acc: null, text: '', set: {}, gps: 'Recherche de votre position…', bad: false, wait: false };
+    render(true); $('#note-text').focus(); noteGps();          // le clavier ne s'ouvre que si la zone est choisie dès le toucher
+  },
+  noteretry: () => noteGps(),
+  notecancel: () => { if ((S.note.text.trim() || Object.keys(S.note.set).length) && !confirm('Abandonner cette note ?')) return; noteStop(); S.note = null; $('#panel').innerHTML = ''; render(true); },
+  notesave: () => saveNote(),
+  noteset: el => {
+    const { k } = el.dataset, q = noteQ(), v = k === 'level' ? +el.dataset.v : el.dataset.v;
+    if (k === 'tags') S.note.set.tags = q.tags?.includes(v) ? q.tags.filter(x => x !== v) : [...(q.tags || []), v];
+    else S.note.set[k] = q[k] === v && k !== 'up' && k !== 'down' ? null : v;
+    $('#note-btns').innerHTML = noteButtons();
+  },
+  noteplace: el => {
+    const n = S.notes.find(x => x.id === el.dataset.id), t = S.tracks.find(x => x.id === el.dataset.t), { a, b } = spanAt(t.pts, kmNear(t.pts, cumKm(t.pts), n.pos).km);
+    S.sel = t.id; S.segEdit = { a, b, next: 'a', name: '', v: ['', ''], q: { level: n.q.level ?? null, tags: [...(n.q.tags || [])], way: n.q.way || '' }, note: n.id };
+    render(true); setTimeout(() => map.fitBounds(L.latLngBounds(segRange().map(p => [p[0], p[1]])), { padding: [40, 40], maxZoom: 17 }), 50);
+  },
+  noteseg: async el => {
+    const n = S.notes.find(x => x.id === el.dataset.id), s = S.segs.find(x => x.id === el.dataset.s), v = votes(n.q, s.pts), dir = { fwd: markOf(s, false), back: markOf(s, true) };
+    waysOf(s.pts).forEach((w, i) => { if (v[i]) dir[w.back ? 'back' : 'fwd'] = v[i]; });
+    Object.assign(s, dir, { updatedAt: Date.now() }); s.mark = mainMark(s);
+    if (n.q.level != null) s.level = n.q.level;
+    if (n.q.tags?.length) s.tags = [...new Set([...(s.tags || []), ...n.q.tags])];
+    if (n.q.way) { s.way = n.q.way; s.wayAuto = false; }
+    endNote(n.id); await saveSegs(); await saveNotes(); toast(`Segment « ${s.name} » complété.`); render();
+  },
+  noteshow: el => { const n = S.notes.find(x => x.id === el.dataset.id); S.tab = 'carte'; S.mapOf = 'sorties'; S.loopMap = false; render(); setTimeout(() => { map.setView(n.pos, 16); L.popup().setLatLng(n.pos).setContent(esc(noteWords(n.q) || n.text)).openOn(map); }, 50); },
+  notedel: async el => { if (!confirm('Effacer cette note ?')) return; endNote(el.dataset.id); await saveNotes(); render(); },
   idea: findIdeas,
   loops: () => { S.loopFavs = favsForLoops(); return genLoops(); },
   showloop: el => { S.loopSel = +el.dataset.n; if (innerWidth < 900) { S.tab = 'carte'; S.loopMap = true; } render(true); },
@@ -1724,6 +1845,8 @@ document.addEventListener('input', ev => {
   $('#seg-info').innerHTML = segInfo(); $('#seg-ways').innerHTML = segEditWays(); segBand(S.tracks.find(t => t.id === S.sel)); drawSegEdit();
 });
 
+document.addEventListener('input', ev => { if (ev.target.id === 'note-text' && S.note) { S.note.text = ev.target.value; $('#note-btns').innerHTML = noteButtons(); } });
+
 // Curseurs de la portion à changer dans un parcours.
 document.addEventListener('input', ev => {
   const k = ev.target.dataset.ed, e = S.edit; if (!k || !e || e.b == null) return;
@@ -1785,6 +1908,7 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
     S.tracks = await db.allTracks();
     S.bikes = (await db.getKV('bikes')) || [];
     S.segs = (await db.getKV('segs')) || [];
+    S.notes = (await db.getKV('notes')) || [];
     const ht = await db.getKV('ht'); if (ht) { S.ht = ht.list; S.htSha = ht.sha; }
     const s = await db.getKV('settings'); if (s) S.settings = { ...S.settings, ...s, gh: { ...S.settings.gh, ...(s.gh || {}) } };
   } catch (e) { toast('Le stockage local est indisponible (navigation privée ?). Vos sorties ne seront pas conservées.'); }
@@ -1792,4 +1916,5 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
   loadRegions().then(() => { if (S.tab === 'sorties' && !S.sel) render(); }).catch(e => console.warn('Contours des régions indisponibles', e));
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (S.settings.gh.token && navigator.onLine) doSync(true);
+  addEventListener('online', scheduleSync);                  // retour du réseau : les notes prises en forêt partent
 })();

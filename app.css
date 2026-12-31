@@ -211,3 +211,23 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
 .quals button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.ban { justify-self: start; margin: 4px 0; color: var(--danger); }
 #seg-quals { margin-bottom: 10px; }
+
+/* Noter ici */
+#notehere { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 500; padding: 14px 26px; font-size: 17px; border-radius: 999px; box-shadow: 0 2px 10px #0005; }
+.notebtn { margin-bottom: 12px; }
+.note { border-top: 1px solid var(--line); padding: 10px 0 4px; }
+.note p { margin-bottom: 4px; }
+.note .btn { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.note-chips { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 10px 0; }
+.note-chips button { grid-column: span 2; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; min-height: 48px; padding: 4px; font-weight: 600; }
+.note-chips button:nth-child(n+4) { grid-column: span 3; }
+.note-chips button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+#note-text { font-size: 18px; }
+body.noting .seg3 button { min-height: 48px; }
+body.noting #panel .btn.block { padding: 16px; margin-top: 8px; font-size: 17px; }
+@media (min-width: 900px) { #notehere { display: none; } }
+@media (max-width: 899px) {
+  body.noting #tabs, body.noting #mapwrap { display: none !important; }
+  body.noting #panel { display: block !important; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  body.picking #notehere, body.detail #notehere, body.editing #notehere { display: none; }
+}
