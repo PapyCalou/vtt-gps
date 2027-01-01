@@ -9,6 +9,7 @@ import { splice } from './edit.js';
 import { parseNote, parseSiri, noteWords, ridesAt, spanAt, votes } from './note.js';
 import { SLOPES, FLAT, grader, slopes } from './slope.js';
 import { arrowsOn } from './arrows.js';
+import { WAYS, waysOn } from './voies.js';
 import { dfciOf, loadFor, load as loadDfci, tilesIn, linesOf } from './dfci.js';
 import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { loadRegions, placeOf } from './regions.js';
@@ -486,6 +487,25 @@ function fillDfci() {
   g.innerHTML = d.runs.map(r => `<rect x="${x(r.a).toFixed(1)}" y="${g.dataset.y}" width="${Math.max(1, x(r.b) - x(r.a)).toFixed(1)}" height="5" fill="${DFCI.fill}" stroke="${DFCI.edge}" stroke-width=".8"/>`).join('');
 }
 
+/**
+ * Kilomètres et part de chaque type de voie dans la fiche. Un passage absent de la carte de l'IGN est compté en single
+ * (les cas vérifiés sur OpenStreetMap étaient des sentiers), sauf sur une sortie de route.
+ */
+async function fillWays(t) {
+  const show = html => { const el = $('#voies'); if (el && S.sel === t.id) el.innerHTML = html; };
+  const wait = setTimeout(() => show('<p class="small muted">Recherche des types de voie…</p>'), 300);
+  let km; try { km = await waysOn(t.pts, t.id); } catch (_) { km = undefined; }
+  clearTimeout(wait);
+  if (!km) return show(km === null ? '' : '<p class="small muted">Types de voie indisponibles : la carte de l\'IGN ne répond pas.</p>');
+  const lost = km['?'], sum = { ...km, [t.type === 'route' ? 'autre' : 'single']: km[t.type === 'route' ? 'autre' : 'single'] + lost };
+  const list = WAYS.filter(([k]) => k !== '?'), all = list.reduce((n, [k]) => n + sum[k], 0) || 1;
+  const pct = v => v && v / all < 0.01 ? 'moins de 1 %' : `${Math.round(v / all * 100)} %`;
+  show(`<h2>Types de voie</h2><div class="box voies"><div class="bar" aria-hidden="true">${list.map(([k]) => `<i class="v-${k}" style="flex-grow:${(sum[k] / all * 100).toFixed(1)}"></i>`).join('')}</div>
+    <ul>${list.map(([k, label]) => `<li><i class="v-${k}"></i><span>${label}</span><b>${fr(sum[k], 1)} km</b><span>${pct(sum[k])}</span></li>`).join('')}</ul>
+    ${lost >= 0.1 && t.type !== 'route' ? `<p class="muted small">Dont ${fr(lost, 1)} km absents de la carte de l'IGN, comptés en single.</p>` : ''}</div>`);
+  const line = $('[data-dfci="track"]'); if (line && S.sel === t.id) line.hidden = true;      // le tableau la remplace
+}
+
 // Portion en cours de choix, redessinée pendant le déplacement des curseurs : un contour jaune, pour garder visibles les couleurs de pente.
 function drawSegEdit() {
   if (segLine) segLine.remove();
@@ -933,6 +953,7 @@ function viewDetail(t) {
   ${profileSvg(t)}
   ${slopeLegend(t)}
   <p class="dfci" data-dfci="track"></p>
+  <div id="voies" aria-live="polite"></div>
   <h2>${plan ? 'Retravailler ce parcours' : 'Refaire cette sortie autrement'}</h2>
   <div class="box"><p class="muted small">${plan ? 'Changez une partie du tracé pour passer ailleurs. La distance, le dénivelé et la durée suivent.' : 'Changez une partie du tracé : le résultat devient un nouveau parcours, votre sortie reste intacte.'}</p>
     <button class="btn primary" data-act="edit">Modifier ${plan ? 'le tracé' : 'une copie du tracé'}</button></div>
@@ -1827,7 +1848,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.36 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
+  <p class="muted small">VTT-GPS version 3.37 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {
@@ -1842,7 +1863,7 @@ function render(fit) {
   const panel = $('#panel');
   panel.innerHTML = S.note ? viewNote() : S.picking ? viewPick() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.segList ? viewSegments() : viewList();
   if (fit) panel.scrollTop = 0;
-  setTimeout(() => { map.invalidateSize(); drawTracks(fit); fillDfci(); if (t && !S.edit) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
+  setTimeout(() => { map.invalidateSize(); drawTracks(fit); fillDfci(); if (t && !S.edit && !S.segEdit) fillWays(t); if (t && !S.edit) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
 }
 
 function openTrack(id) { S.queue = S.f.diff === 'none' ? visible().map(t => t.id) : []; S.sel = id; S.segEdit = null; render(true); }
