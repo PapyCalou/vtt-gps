@@ -8,6 +8,7 @@ import { trimSpurs, overlapOf } from './spurs.js';
 import { splice } from './edit.js';
 import { parseNote, parseSiri, noteWords, ridesAt, spanAt, votes } from './note.js';
 import { SLOPES, FLAT, grader, slopes } from './slope.js';
+import { arrowsOn } from './arrows.js';
 import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { loadRegions, placeOf } from './regions.js';
 
@@ -282,7 +283,7 @@ function toast(msg) {
 
 /* ---------- Carte ---------- */
 
-let map, trackLayer, segLine, posMarker, hoverMarker, pickMarker;
+let map, trackLayer, arrowLayer, arrowPts, segLine, posMarker, hoverMarker, pickMarker;
 const LOOP_COLORS = ['#7b2cbf', '#0077b6', '#c2185b'];
 function initMap() {
   map = L.map('map', { zoomControl: false, renderer: L.canvas({ tolerance: 10 }) }).setView([46.6, 2.4], 6);
@@ -300,6 +301,7 @@ function initMap() {
   L.control.layers(base, null, { position: 'topright' }).addTo(map);
   map.on('baselayerchange', e => { S.settings.base = e.name; saveSettings(); });
   trackLayer = L.layerGroup().addTo(map);
+  map.on('moveend', drawArrows);
   // Dans la rubrique Idées, un clic sur la carte place le point de départ de la boucle à créer.
   map.on('click', e => {
     if (S.edit) return editTap([e.latlng.lat, e.latlng.lng]);
@@ -313,7 +315,7 @@ function initMap() {
 
 // Quand une sortie est choisie ou qu'un parcours est proposé dans Idées, lui seul est tracé : les autres sorties le rendraient illisible.
 function drawTracks(fit) {
-  trackLayer.clearLayers(); hoverMarker = segLine = null;
+  trackLayer.clearLayers(); hoverMarker = segLine = arrowLayer = arrowPts = null;
   showPick();
   if (S.picking) return drawPicking(fit);
   if (S.edit) return drawEdit(fit);
@@ -328,8 +330,8 @@ function drawTracks(fit) {
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
     if (isSel) drawSlopes(t, S.segEdit ? [] : marksOf(t).segs.map(s => ({ pts: s.pts, mark: mainMark(s) })));
-    trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: isSel ? 7 : 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
-    if (isSel) selLine = line;
+    if (!isSel) trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
+    if (isSel) { selLine = line; drawEnds(t); arrowPts = t.pts; drawArrows(); }
   }
   if (showLoops) {
     S.loops.forEach((lp, i) => {
@@ -338,7 +340,7 @@ function drawTracks(fit) {
       line.on('click', () => { S.loopSel = i; render(); }); trackLayer.addLayer(line);
     });
     // La boucle choisie passe au-dessus des autres, puis les départs.
-    const cur = S.loops[S.loopSel]; if (cur) drawSlopes(cur, marksOf(cur).parts);
+    const cur = S.loops[S.loopSel]; if (cur) { drawSlopes(cur, marksOf(cur).parts); arrowPts = cur.pts; drawArrows(); }
     S.loops.forEach((lp, i) => trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: i === S.loopSel ? 8 : 6, color: '#fff', weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false })));
     if (fit) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   }
@@ -375,8 +377,25 @@ function drawSlopes(t, marked) {
 // Portion en cours de choix, redessinée pendant le déplacement des curseurs.
 function drawSegEdit() {
   if (segLine) segLine.remove();
-  const ll = segRange().map(p => [p[0], p[1]]), end = (p, label) => L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8] });
+  const ll = segRange().map(p => [p[0], p[1]]), end = (p, label) => L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' });
   segLine = L.layerGroup([L.polyline(ll, { color: '#fff', weight: 12, interactive: false }), L.polyline(ll, { color: '#ffb300', weight: 7, interactive: false }), end(ll[0], 'Début'), end(ll[ll.length - 1], 'Fin')]).addTo(trackLayer);
+  drawArrows();
+}
+
+// Sens de parcours du tracé choisi. Redessiné après chaque déplacement ou zoom, car les flèches sont réparties selon l'écran.
+function drawArrows() {
+  if (arrowLayer) { trackLayer.removeLayer(arrowLayer); arrowLayer = null; }
+  if (!arrowPts) return;
+  const z = map.getZoom(), b = map.getPixelBounds(), xy = arrowPts.map(p => { const q = map.project([p[0], p[1]], z); return [q.x, q.y]; });
+  const tri = ({ x, y, ux, uy }) => [[10, 0], [-7, 7], [-3, 0], [-7, -7]].map(([f, r]) => map.unproject([x + ux * f - uy * r, y + uy * f + ux * r], z));
+  arrowLayer = L.layerGroup(arrowsOn(xy, { x0: b.min.x, y0: b.min.y, x1: b.max.x, y1: b.max.y })
+    .map(a => L.polygon(tri(a), { color: '#fff', weight: 2, fillColor: '#14231f', fillOpacity: 1, interactive: false, smoothFactor: 0 }))).addTo(trackLayer);
+}
+// Départ et arrivée nommés sur le tracé choisi ; sous les points, car « Début » et « Fin » d'un segment s'écrivent au-dessus.
+function drawEnds(t) {
+  const end = (p, label, direction = 'bottom') => trackLayer.addLayer(L.circleMarker([p[0], p[1]], { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction, offset: direction === 'left' ? [-8, 0] : [0, 8], className: 'endtip' }));
+  if (t.stats.loop) return end(t.pts[0], 'Départ et arrivée');
+  end(t.pts[t.pts.length - 1], 'Arrivée', 'left'); end(t.pts[0], 'Départ');
 }
 
 function showPos() {
@@ -1445,7 +1464,7 @@ async function saveEdit(asNew) {
 function drawEdit(fit) {
   const e = S.edit, c = cumKm(e.pts), ll = pts => pts.map(p => [p[0], p[1]]), add = l => trackLayer.addLayer(l), color = TYPES[e.type].color;
   const line = (pts, o) => add(L.polyline(ll(pts), { interactive: false, ...o }));
-  const dot = (p, label, fill, r = 8) => add(L.circleMarker([p[0], p[1]], { radius: r, color: '#fff', weight: 3, fillColor: fill, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8] }));
+  const dot = (p, label, fill, r = 8) => add(L.circleMarker([p[0], p[1]], { radius: r, color: '#fff', weight: 3, fillColor: fill, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' }));
   line(e.pts, { color, weight: 5, opacity: 0.9 });
   const part = e.b != null && slice(e.pts, c, e.a, e.b);
   if (part && !e.cand) { line(part, { color: '#fff', weight: 12 }); line(part, { color: '#ffb300', weight: 7 }); }
@@ -1665,7 +1684,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.28 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.31 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
 }
 
 function render(fit) {
