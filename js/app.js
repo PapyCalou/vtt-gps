@@ -151,6 +151,9 @@ function marksTags(t) {
 
 // Un tracé qui emprunte un segment interdit n'est jamais proposé.
 const isBanned = t => marksOf(t).avoid > 0;
+// Segments interdits dans les deux sens à moins de 10 km de ces points : tout calcul de chemin les contourne.
+const bansNear = (type, pts) => segsOf(type).filter(s => markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' && Math.min(...s.pts.flatMap(q => pts.map(p => hav(p, q)))) < 10000);
+const banNames = segs => segs.map(s => `« ${s.name} »`).join(' et ');
 const bannedError = () => Object.assign(new Error('interdit'), { status: 400, banned: true });
 const BANNED_MSG = 'Les boucles trouvées passaient toutes par un segment interdit. Essayez un autre départ, une autre direction ou une autre distance.';
 
@@ -188,8 +191,8 @@ async function segAddPath(p) {
   e.busy = true; e.msg = e.joined = ''; render();
   try {
     let route;
-    try { route = await brRoute(t.type, [p, from.slice(0, 2)], []); }
-    catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(t.type, [p, from.slice(0, 2)], [])); }
+    try { route = await brRoute(t.type, [p, from.slice(0, 2)], bansNear(t.type, [p, from])); }
+    catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(t.type, [p, from.slice(0, 2)], bansNear(t.type, [p, from]))); }
     if (S.segEdit !== e || e.add !== k) return;
     const px = 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8);
     if (hav(p, route[0]) > Math.max(60, 40 * px)) e.msg = 'Aucun chemin connu à cet endroit. Touchez plus près d\'un chemin de la carte.';
@@ -212,7 +215,11 @@ async function segAddPath(p) {
   } catch (err) {
     if (S.segEdit !== e) return;
     e.msg = !err.status ? 'Le service de calcul est injoignable. Vérifiez votre connexion.' : err.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.' : 'Aucun chemin trouvé par ce point. Essayez plus près d\'un chemin.';
-  } finally { e.busy = false; if (S.segEdit === e) render(); }
+  } finally {
+    const way = e.ext?.[k], bans = way && !e.msg ? [...measure(way, segsOf(t.type)).bad.keys()] : [];
+    if (bans.length) e.msg = `Attention : ce chemin passe par ${banNames(bans)}, que vous avez interdit.`;
+    e.busy = false; if (S.segEdit === e) render();
+  }
 }
 
 /* ---------- Noter ici : avis donné sur place, placé sur la sortie au retour ---------- */
@@ -410,7 +417,7 @@ function drawTracks(fit) {
   else if (fit && list.length) map.fitBounds(L.latLngBounds(list.flatMap(t => t.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] });
 }
 
-// Panneau sur chaque segment interdit, étoile sur chaque segment favori ; les toucher dit le sens et la raison, sauf pendant le choix d'une portion, où l'on vise le tracé.
+// Panneau sur chaque segment interdit, étoile sur chaque segment favori ; les toucher dit le sens et la raison, sauf pendant le choix d'une portion ou une retouche, où l'on vise la carte.
 const SIGNS = {
   like: { word: 'favori', both: 'Favori dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#fff" stroke="#0b9e4f" stroke-width="2"/><path d="M13 4.5l2.5 5.4 5.9.7-4.4 4 1.2 5.8-5.2-2.9-5.2 2.9 1.2-5.8-4.4-4 5.9-.7z" fill="#ffb300" stroke="#8a5a00" stroke-width="1" stroke-linejoin="round"/>' },
   avoid: { word: 'interdit', both: 'Interdit dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#c8102e" stroke="#fff" stroke-width="2"/><rect x="5.5" y="10.5" width="15" height="5" rx="1" fill="#fff"/>' },
@@ -418,7 +425,7 @@ const SIGNS = {
 function drawSigns(segs) {
   for (const s of segs) for (const [k, sign] of Object.entries(SIGNS)) {
     const ways = waysOf(s.pts).filter(w => markOf(s, w.back) === k); if (!ways.length) continue;
-    const p = signAt(s, k), why = k === 'avoid' && reasonLabel(whyOf(s)), free = !S.segEdit;
+    const p = signAt(s, k), why = k === 'avoid' && reasonLabel(whyOf(s)), free = !S.segEdit && !S.edit;
     const icon = L.divIcon({ className: 'sign', iconSize: [26, 26], html: `<svg viewBox="0 0 26 26" aria-hidden="true">${sign.svg}</svg>` });
     const m = L.marker([p[0], p[1]], { icon, interactive: free, keyboard: free, title: free ? `${MARKS[k].label} : ${s.name}` : '' });
     if (free) m.bindPopup(`<b>${esc(s.name)}</b><br>${ways.length > 1 ? sign.both : `${ways[0].label} : ${sign.word}`}${why ? `<br>Raison : ${why.toLowerCase()}` : ''}`, { maxWidth: 190, autoPanPaddingTopLeft: [70, 12], autoPanPaddingBottomRight: [60, 12] });
@@ -1181,9 +1188,10 @@ const SOFT = /surface=(unpaved|gravel|fine_gravel|ground|dirt|earth|grass|compac
 const isPaved = t => !SOFT.test(t) && (/surface=(asphalt|paved|concrete|paving_stones|sett|cobblestone)/.test(t) || /highway=(residential|living_street|unclassified|tertiary|secondary|primary|trunk|service|pedestrian)/.test(t));
 const isStreet = t => /highway=(residential|living_street|pedestrian)/.test(t) && !SOFT.test(t);
 // block : tracés à quitter franchement, pour obtenir un vrai autre chemin.
-async function brRoute(type, pts, avoid, shun = [], block = []) {
+// hard : segments interdits que le calcul ne peut pas traverser du tout, quand le détour « coûteux » n'a pas suffi.
+async function brRoute(type, pts, avoid, shun = [], block = [], hard = []) {
   // Rues de village à contourner : zones « coûteuses » de 70 m de rayon, que le calcul évite s'il existe un autre chemin.
-  const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`).concat(shun.map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},70,40`), avoidPoints(block, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`)).join('|');
+  const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`).concat(shun.map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},70,40`), avoidPoints(block, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`), avoidPoints(hard, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20`)).join('|');
   const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson${BR_PROFILE[type].opts || ''}${nogos ? '&nogos=' + nogos : ''}`);
   let r = await ask(await brProfile(type));
   if (!r.ok && !BR_PROFILE[type].builtin) {
@@ -1197,7 +1205,7 @@ async function brRoute(type, pts, avoid, shun = [], block = []) {
   if (!r.ok) {
     // Point de passage tombé sur un chemin sans issue vers le reste du réseau : on s'en passe.
     const k = +(/target island detected for section (\d+)/.exec(await r.clone().text())?.[1] ?? NaN) + 1;
-    if (k > 0 && k < pts.length - 1 && pts.length > 4) return brRoute(type, pts.filter((_, n) => n !== k), avoid, shun, block);
+    if (k > 0 && k < pts.length - 1 && pts.length > 4) return brRoute(type, pts.filter((_, n) => n !== k), avoid, shun, block, hard);
     const e = new Error('brouter'); e.status = r.status; e.detail = (await r.text()).slice(0, 200); throw e;
   }
   const f = (await r.json()).features[0], [head, ...rows] = f.properties.messages || [[]], tags = head.indexOf('WayTags');
@@ -1564,7 +1572,7 @@ function editTap(p) {
 async function findWay(newVia) {
   const e = S.edit, run = ++e.run, c = cumKm(e.pts), ends = [e.a, e.b].map(k => pointAt(e.pts, c, k).slice(0, 2)), way = [ends[0], ...e.via, ends[1]];
   const asSeg = pts => { const pc = cumKm(pts), km = pc[pc.length - 1], cut = Math.min(0.1, km / 4), mid = slice(pts, pc, cut, km - cut); return { pts: mid, km: km - 2 * cut }; };
-  const marked = segsOf(e.type).filter(s => markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' && Math.min(...s.pts.map(p => hav(ends[0], p))) / 1000 < 10);
+  const marked = bansNear(e.type, way);
   const block = [...(e.via.length ? [] : [slice(e.pts, c, e.a, e.b)]), ...e.tried].map(asSeg);
   const px = 40075016 * Math.cos(ends[0][0] * Math.PI / 180) / 2 ** (map.getZoom() + 8);      // mètres par pixel à l'écran
   e.busy = true; e.msg = ''; render();
@@ -1572,28 +1580,65 @@ async function findWay(newVia) {
     : err.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.'
     : e.via.length ? 'Aucun chemin trouvé par ce point. Essayez plus près d\'un sentier ou d\'une route.' : 'Aucun autre chemin trouvé. Touchez la carte à l\'endroit où vous voulez passer.';
   try {
-    let route;
-    try { route = await brRoute(e.type, way, marked, [], block); }
-    catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(e.type, way, [...block, ...marked])); }
-    // Un toucher un peu à côté du chemin crée une courte antenne : retirée, sauf si elle dépasse l'imprécision du doigt.
-    route = trimSpurs(route, part => cumKm(part).pop() * 1000 > 60 * px);
+    const ask = async (avoid, hard = []) => {
+      let route;
+      // Les deux bouts se touchent : il suffit de ne pas faire le détour.
+      if (!e.via.length && hav(...ends) < 40) route = [pointAt(e.pts, c, e.a), pointAt(e.pts, c, e.b)];
+      else try { route = await brRoute(e.type, way, avoid, [], block, hard); }
+      catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(e.type, way, [...block, ...avoid, ...hard])); }
+      // Un toucher un peu à côté du chemin crée une courte antenne : retirée, sauf si elle dépasse l'imprécision du doigt.
+      if (route.length > 2) route = trimSpurs(route, part => cumKm(part).pop() * 1000 > 60 * px);
+      const cand = splice(e, e.a, e.b, route);
+      return { route, cand, bans: newBans(e, cand) };
+    };
+    // Un chemin interdit n'est jamais proposé : on recalcule en barrant les segments interdits qu'il prend ; sinon, rien n'est proposé.
+    const far = r => Math.max(...e.via.map(p => Math.min(...r.map(q => hav(p, q)))), 0), hits = new Set();
+    let got = await ask(marked);
+    for (let n = 0; n < 2 && got.bans.length && e.run === run; n++) {
+      const before = hits.size; for (const s of got.bans) hits.add(s);
+      if (hits.size === before) break;
+      try { got = await ask(marked.filter(s => !hits.has(s)), [...hits]); }
+      catch (err) { if (!err.status || err.status === 429) throw err; break; }      // aucun passage sans lui : on garde le constat
+    }
+    // Point posé sur un sentier interdit : une fois celui-ci barré, le chemin ne peut plus y passer.
+    if (!got.bans.length && hits.size && far(got.route) > 60) got.bans = [...hits];
     if (e.run !== run) return;
-    const cand = splice(e, e.a, e.b, route), gap = Math.max(...e.via.map(p => Math.min(...route.map(q => hav(p, q)))), 0);
+    if (got.bans.length) {
+      e.busy = false; if (newVia) e.via.pop(); else e.cand = null;
+      e.msg = newVia ? `Par ce point, le chemin passe par ${banNames(got.bans)}, que vous avez interdit. Touchez un autre endroit.`
+        : `Le seul autre chemin trouvé passe par ${banNames(got.bans)}, que vous avez interdit : il n'est pas proposé. Touchez la carte là où vous voulez passer.`;
+      return render();
+    }
+    const { route, cand } = got, gap = far(route);
     if (e.tried.some(old => samePath({ old, part: cand.part }))) { e.busy = false; e.msg = 'Pas d\'autre proposition ici. Touchez la carte pour choisir par où passer.'; return render(); }
     e.cand = cand;
-    const bans = [...measure(cand.part, segsOf(e.type)).bad.keys()];
-    if (bans.length) e.msg = `Attention : ce chemin passe par ${bans.length > 1 ? 'des segments interdits' : `« ${bans[0].name} », un segment interdit`}.`;
-    else if (gap > 200) e.msg = 'Un de vos points n\'est pas sur un chemin qui passe : le tracé s\'en approche seulement. Zoomez pour viser plus juste.';
+    if (gap > 200) e.msg = 'Un de vos points n\'est pas sur un chemin qui passe : le tracé s\'en approche seulement. Zoomez pour viser plus juste.';
     else if (!e.via.length && samePath(cand)) { e.cand = null; e.msg = 'Aucun autre chemin trouvé ici. Touchez la carte à l\'endroit où vous voulez passer.'; }
   } catch (err) {
     if (e.run !== run) return;
-    e.msg = failed(err); if (newVia) e.via.pop();
+    const last = newVia && e.via.pop(), on = last && err.status && err.status !== 429 ? marked.filter(s => kmNear(s.pts, cumKm(s.pts), last).d < 40) : [];
+    e.msg = on.length ? `Ce point est sur ${banNames(on)}, que vous avez interdit. Touchez un autre endroit.` : failed(err);
   }
   e.busy = false; render();
+}
+// Segments interdits que le nouveau chemin emprunte, sans compter ceux déjà pris par le reste du tracé.
+function newBans(e, cand) {
+  const segs = segsOf(e.type), c = cumKm(e.pts), rest = [[0, cand.a], [cand.b, c[c.length - 1]]].filter(([a, b]) => b - a > 0.02).map(([a, b]) => measure(slice(e.pts, c, a, b), segs).bad);
+  return [...measure(cand.pts, segs).bad].filter(([s, km]) => km - rest.reduce((n, m) => n + (m.get(s) || 0), 0) > 0.05).map(([s]) => s);
+}
+// Passages interdits du tracé lui-même ; un aller-retour sur le même segment compte pour un seul.
+function ownBans(e) {
+  const out = [];
+  for (const r of measure(e.pts, segsOf(e.type)).bans.sort((a, b) => a.a - b.a)) {
+    const last = out[out.length - 1];
+    if (last && r.a - last.b < 0.3) { last.b = Math.max(last.b, r.b); last.segs.add(r.s); } else out.push({ a: r.a, b: r.b, segs: new Set([r.s]) });
+  }
+  return out;
 }
 // Le chemin proposé suit-il presque partout l'ancien ?
 function samePath(cand) {
   const oc = cumKm(cand.old), c = cumKm(cand.part), n = 20; let far = 0;
+  if (c[c.length - 1] < oc[oc.length - 1] * 0.7) return false;      // un détour en moins
   for (let k = 0; k <= n; k++) if (kmNear(cand.old, oc, pointAt(cand.part, c, c[c.length - 1] * k / n)).d > 25) far++;
   return far <= 1;
 }
@@ -1622,12 +1667,16 @@ function drawEdit(fit) {
     line(e.cand.old, { color: '#fff', weight: 7 }); line(e.cand.old, { color: '#7a8a84', weight: 4, dashArray: '4 8' });
     line(e.cand.part, { color: '#fff', weight: 11 }); line(e.cand.part, { color: '#7b2cbf', weight: 6 });
   }
+  drawSigns(segsOf(e.type));
   if (e.a == null) dot(e.pts[0], 'Départ', color, 7);
   else dot(pointAt(e.pts, c, e.a), 'Début', '#14231f');
   if (e.b != null) dot(pointAt(e.pts, c, e.b), 'Fin', '#14231f');
   e.via.forEach((p, i) => dot(p, String(i + 1), '#7b2cbf', 7));
   if (fit) map.fitBounds(L.latLngBounds(ll(part || e.pts)), { padding: part ? [60, 60] : [30, 30], maxZoom: 16 });
 }
+
+const bansBox = e => e.a != null ? '' : ownBans(e).map((r, n) => `<div class="box"><p>Ce tracé passe par ${banNames([...r.segs].map(s => ({ name: esc(s.name) })))}, que vous avez interdit (km ${fr(r.a, 1)} à ${fr(r.b, 1)}).</p>
+    <button class="btn" data-act="editban" data-n="${n}">Chercher à le contourner</button></div>`).join('');
 
 function viewEdit() {
   const e = S.edit, c = cumKm(e.pts), max = c[c.length - 1].toFixed(2), k = e.cand, now = k ? k.stats : e.stats, len = pts => { const pc = cumKm(pts); return pc[pc.length - 1]; };
@@ -1645,6 +1694,7 @@ function viewEdit() {
   ${e.msg ? `<p class="small edit-msg">${esc(e.msg)}</p>` : ''}
   <p class="nums" id="ed-nums">${nums(now)}</p>
   <p class="dfci" data-dfci="edit"></p>
+  ${bansBox(e)}
   ${k ? `<p class="small muted">Partie changée : ${bit(k.old)} avant, ${bit(k.part)} maintenant.</p>
     <div class="row"><button class="btn primary" data-act="editkeep"${e.busy ? ' disabled' : ''}>Garder ce chemin</button><button class="btn" data-act="editother"${e.busy ? ' disabled' : ''}>Autre proposition</button></div>` : ''}
   ${e.b != null && !k ? `<div class="row"><button class="btn primary" data-act="editother"${e.busy ? ' disabled' : ''}>Chercher un autre chemin</button></div>${range('a', 'Début')}${range('b', 'Fin')}` : ''}
@@ -1835,7 +1885,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.40 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
+  <p class="muted small">VTT-GPS version 3.42 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {
@@ -1868,6 +1918,7 @@ const ACTIONS = {
   editcancel: () => { if (closeEdit()) render(true); },
   editother: () => { const e = S.edit; if (e.cand) e.tried.push(e.cand.part); return findWay(); },
   editkeep: () => { const e = S.edit, { pts, stats } = e.cand; e.undo.push({ pts: e.pts, stats: e.stats }); Object.assign(e, { pts, stats }); resetPart(e); render(); },
+  editban: el => { const e = S.edit, r = ownBans(e)[+el.dataset.n], c = cumKm(e.pts); e.a = Math.max(0, r.a - 0.06); e.b = Math.min(c[c.length - 1], r.b + 0.06); e.tried = []; render(true); return findWay(); },
   editunvia: () => { const e = S.edit; e.via.pop(); e.cand = null; e.tried = []; if (e.via.length) return findWay(); e.run++; e.busy = false; render(); },
   editreset: () => { resetPart(S.edit); render(); },
   editundo: () => { Object.assign(S.edit, S.edit.undo.pop()); render(); },
