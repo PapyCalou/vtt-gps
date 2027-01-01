@@ -69,6 +69,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 430px 1fr; 
   body.editing #panel h1 { display: none; }
   body.editing #panel .back { padding: 0; }
   #locate { top: max(12px, env(safe-area-inset-top)); }
+  #bare { top: calc(max(12px, env(safe-area-inset-top)) + 54px); }
   .leaflet-top { top: env(safe-area-inset-top); }
 }
 
@@ -215,6 +216,8 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
 #seg-quals { margin-bottom: 10px; }
 
 /* Noter ici */
+#bare { position: absolute; left: 12px; top: 66px; z-index: 500; min-height: 44px; box-shadow: 0 2px 8px #0003; }
+#bare[hidden] { display: none; }
 #notehere { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 500; padding: 14px 26px; font-size: 17px; border-radius: 999px; box-shadow: 0 2px 10px #0005; }
 .notebtn { margin-bottom: 12px; }
 .note { border-top: 1px solid var(--line); padding: 10px 0 4px; }
