@@ -1,5 +1,5 @@
 import { TYPES, LEVELS, analyse, difficulty, estimate, fmtDur, hav, cumKm, bearing, turn, heading } from './geo.js';
-import { MARKS, QUALITIES, toggleQuality, wayKind, wayLabel, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, pointAt, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
+import { MARKS, QUALITIES, REASONS, reasonLabel, reasonIn, isForbidden, whyOf, signAt, toggleQuality, wayKind, wayLabel, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, pointAt, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
 import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
 import { syncNow, askGarmin, garminAnswer } from './sync.js';
@@ -339,7 +339,7 @@ function drawTracks(fit) {
     trackLayer.addLayer(line);
     if (isSel) { if (!S.segEdit) drawDfci(t); drawSlopes(t, S.segEdit ? [] : marksOf(t).segs.map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
     if (!isSel) trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
-    if (isSel) { selLine = line; drawEnds(t); arrowPts = t.pts; drawArrows(); }
+    if (isSel) { selLine = line; drawSigns(S.segEdit ? segsOf(t.type) : marksOf(t).segs); drawEnds(t); arrowPts = t.pts; drawArrows(); }
   }
   if (showLoops) {
     S.loops.forEach((lp, i) => {
@@ -350,15 +350,27 @@ function drawTracks(fit) {
     // La boucle choisie passe au-dessus des autres, puis les départs.
     const cur = S.loops[S.loopSel]; if (cur) { drawDfci(cur); drawSlopes(cur, marksOf(cur).parts); arrowPts = cur.pts; drawArrows(); }
     S.loops.forEach((lp, i) => trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: i === S.loopSel ? 8 : 6, color: '#fff', weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false })));
+    if (cur) drawSigns(segsOf(cur.type));
     if (fit) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   }
   if (S.segEdit) drawSegEdit();
-  else if (!S.sel) for (const s of S.tab === 'idees' || showLoops || planMap ? [] : segsOf(S.segList ? '' : S.f.type)) drawSeg(s.pts, mainMark(s), s);
+  else if (!S.sel) for (const s of S.tab === 'idees' || showLoops || planMap ? [] : segsOf(S.segList ? '' : S.f.type)) { drawSeg(s.pts, mainMark(s), s); drawSigns([s]); }
   const target = S.segFit && S.segs.find(s => s.id === S.segFit && !s.d); S.segFit = null;
   if (target) return map.fitBounds(L.latLngBounds(target.pts.map(p => [p[0], p[1]])), { padding: [30, 30], maxZoom: 16 });
   if (S.segList && !S.sel) { const all = segsOf(); if (fit && all.length) map.fitBounds(L.latLngBounds(all.flatMap(s => s.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   if (selLine) { if (fit) map.fitBounds(selLine.getBounds(), { padding: [30, 30] }); }
   else if (fit && list.length) map.fitBounds(L.latLngBounds(list.flatMap(t => t.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] });
+}
+
+// Panneau d'interdiction sur chaque segment interdit ; le toucher en donne la raison, sauf pendant le choix d'une portion, où l'on vise le tracé.
+const signIcon = () => L.divIcon({ className: 'sign', iconSize: [26, 26], html: '<svg viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="12" fill="#c8102e" stroke="#fff" stroke-width="2"/><rect x="5.5" y="10.5" width="15" height="5" rx="1" fill="#fff"/></svg>' });
+function drawSigns(segs) {
+  for (const s of segs.filter(isForbidden)) {
+    const p = signAt(s), ways = waysOf(s.pts).filter(w => markOf(s, w.back) === 'avoid'), why = reasonLabel(whyOf(s));
+    const m = L.marker([p[0], p[1]], { icon: signIcon(), interactive: !S.segEdit, keyboard: !S.segEdit, title: S.segEdit ? '' : `Interdit : ${s.name}` });
+    if (!S.segEdit) m.bindPopup(`<b>${esc(s.name)}</b><br>${ways.length > 1 ? 'Interdit dans les deux sens' : `${ways[0].label} : interdit`}${why ? `<br>Raison : ${why.toLowerCase()}` : ''}`, { autoPanPaddingTopLeft: [70, 12], autoPanPaddingBottomRight: [60, 12] });
+    trackLayer.addLayer(m);
+  }
 }
 
 // Un segment marqué : trait coloré bordé de blanc, en pointillés quand il est à éviter, gris quand il est sans avis.
@@ -425,11 +437,13 @@ function fillDfci() {
   g.innerHTML = d.runs.map(r => `<rect x="${x(r.a).toFixed(1)}" y="${g.dataset.y}" width="${Math.max(1, x(r.b) - x(r.a)).toFixed(1)}" height="5" fill="${DFCI.fill}" stroke="${DFCI.edge}" stroke-width=".8"/>`).join('');
 }
 
-// Portion en cours de choix, redessinée pendant le déplacement des curseurs.
+// Portion en cours de choix, redessinée pendant le déplacement des curseurs : un contour jaune, pour garder visibles les couleurs de pente.
 function drawSegEdit() {
   if (segLine) segLine.remove();
-  const ll = segRange().map(p => [p[0], p[1]]), end = (p, label) => L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' });
-  segLine = L.layerGroup([L.polyline(ll, { color: '#fff', weight: 12, interactive: false }), L.polyline(ll, { color: '#ffb300', weight: 7, interactive: false }), end(ll[0], 'Début'), end(ll[ll.length - 1], 'Fin')]).addTo(trackLayer);
+  const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), ll = segRange().map(p => [p[0], p[1]]), stroke = (pts, color, weight, lineCap = 'round') => L.polyline(pts, { color, weight, lineCap, opacity: 1, interactive: false }), end = (p, label) => L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' });
+  const runs = (slopesOf(t)?.runs || [{ k: '', a: 0, b: Infinity }]).map(r => ({ k: r.k, a: Math.max(r.a, e.a), b: Math.min(r.b, e.b) })).filter(r => r.b > r.a)
+    .map(r => stroke(slice(t.pts, c, r.a, r.b).map(p => [p[0], p[1]]), SLOPES[r.k]?.color || TYPES[t.type].color, 6));
+  segLine = L.layerGroup([stroke(ll, '#14231f', 20), stroke(ll, '#ffb300', 17), stroke(ll, '#fff', 9), ...runs, end(ll[0], 'Début'), end(ll[ll.length - 1], 'Fin')]).addTo(trackLayer);
   drawArrows();
 }
 
@@ -771,9 +785,10 @@ function bindProfile(t) {
 }
 
 // Un avis pour chaque sens : en descendant, en montant. `attr` désigne le segment, `get` donne l'avis actuel d'un sens.
-const waysHtml = (pts, attr, get) => waysOf(pts).map((w, n) => `<div class="way"><span>${w.label}</span><div class="seg3" role="group" aria-label="${w.label}">${[['like', 'Privilégier'], ['', 'Sans avis'], ['avoid', 'Interdire']]
+const waysHtml = (pts, attr, get, why) => waysOf(pts).map((w, n) => `<div class="way"><span>${w.label}</span><div class="seg3" role="group" aria-label="${w.label}">${[['like', 'Privilégier'], ['', 'Sans avis'], ['avoid', 'Interdire']]
   .map(([k, label]) => `<button data-act="segway" ${attr} data-n="${n}" data-v="${k}" aria-pressed="${get(w, n) === k}">${label}</button>`).join('')}</div></div>`).join('')
-  + (waysOf(pts).every((w, n) => get(w, n) === 'avoid') ? '' : `<button class="btn ban" data-act="segban" ${attr}>Interdire dans les deux sens</button>`);
+  + (waysOf(pts).every((w, n) => get(w, n) === 'avoid') ? '' : `<button class="btn ban" data-act="segban" ${attr}>Interdire dans les deux sens</button>`)
+  + (waysOf(pts).some((w, n) => get(w, n) === 'avoid') ? `<div class="way why"><span>Raison de l'interdiction (facultatif)</span><div class="quals" role="group" aria-label="Raison de l'interdiction">${REASONS.map(([k, label]) => `<button data-act="segwhy" ${attr} data-v="${k}" aria-pressed="${why === k}">${label}</button>`).join('')}</div></div>` : '');
 
 // Qualificatifs : difficulté, agrément, type de voie. q : segment enregistré, ou choix en cours.
 const QUAL_TITLES = { level: 'Difficulté', tags: 'Impression', way: 'Type de voie' };
@@ -784,12 +799,12 @@ function segRow(s) {
   const attr = `data-id="${s.id}"`, open = S.segOpen === s.id;
   const says = waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => { const k = markOf(s, w.back); return `<span class="tag mark" style="--mc:var(--${k})">${w.label} : ${MARKS[k].label.toLowerCase()}</span>`; });
   const both = markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' ? ['<span class="tag mark" style="--mc:var(--avoid)">Interdit</span>'] : says;
-  const quals = [s.level != null && LEVELS[s.level]?.label, ...QUALITIES.tags.filter(([v]) => s.tags?.includes(v)).map(([, l]) => l), wayLabel(s.way)].filter(Boolean).map(l => `<span class="tag">${l}</span>`);
+  const quals = [reasonLabel(whyOf(s)), s.level != null && LEVELS[s.level]?.label, ...QUALITIES.tags.filter(([v]) => s.tags?.includes(v)).map(([, l]) => l), wayLabel(s.way)].filter(Boolean).map(l => `<span class="tag">${l}</span>`);
   return `<li><div class="card" style="--tc:var(--${mainMark(s) || 'muted'})">
     <input class="title-input seg-name" type="text" data-sn="${s.id}" id="sn-${s.id}" value="${esc(s.name)}" aria-label="Nom du segment">
     <span class="sub">${TYPES[s.type].label} · ${fr(s.km, 1)} km · ${fr(climb(s.pts))} m D+ · ${fr(climb([...s.pts].reverse()))} m D−</span>
     ${both.length + quals.length ? `<span class="foot">${both.join('')}${quals.join('')}</span>` : ''}
-    ${open ? waysHtml(s.pts, attr, w => markOf(s, w.back)) + qualHtml(s, attr) : ''}
+    ${open ? waysHtml(s.pts, attr, w => markOf(s, w.back), whyOf(s)) + qualHtml(s, attr) : ''}
     <span class="foot"><button class="btn" data-act="segopen" ${attr} aria-expanded="${open}">${open ? 'Terminé' : 'Modifier'}</button><button class="btn" data-act="segshow" ${attr}>Voir</button>${open ? `<button class="btn danger" data-act="segdel" ${attr}>Retirer</button>` : ''}</span></div></li>`;
 }
 
@@ -808,7 +823,7 @@ function segInfo() {
 
 // Avis venus d'une note : ils suivent le sens de la portion tant qu'on n'y a pas touché.
 function segVotes() { const e = S.segEdit, n = e.note && !e.touched && S.notes.find(x => x.id === e.note); if (n?.q) e.v = votes(n.q, segRange()); return e; }
-const segEditWays = () => segVotes() && waysHtml(segRange(), '', (w, n) => S.segEdit.v[n]);
+const segEditWays = () => segVotes() && waysHtml(segRange(), '', (w, n) => S.segEdit.v[n], S.segEdit.why);
 
 function viewSegEdit(t) {
   const e = S.segEdit, c = cumKm(t.pts), km = c[c.length - 1].toFixed(2);
@@ -1749,7 +1764,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.33 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
+  <p class="muted small">VTT-GPS version 3.34 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {
@@ -1834,6 +1849,11 @@ const ACTIONS = {
     const s = S.segs.find(x => x.id === el.dataset.id);
     Object.assign(s, { fwd: 'avoid', back: 'avoid', mark: 'avoid', updatedAt: Date.now() }); await saveSegs(); render();
   },
+  segwhy: async el => {
+    const { id, v } = el.dataset;
+    if (!id) { S.segEdit.why = S.segEdit.why === v ? '' : v; $('#seg-ways').innerHTML = segEditWays(); return; }
+    const s = S.segs.find(x => x.id === id); s.why = whyOf(s) === v ? '' : v; s.updatedAt = Date.now(); await saveSegs(); render();
+  },
   segqual: async el => {
     const { id, k } = el.dataset, v = k === 'level' ? +el.dataset.v : el.dataset.v;
     if (!id) { toggleQuality(S.segEdit.q, k, v); $('#seg-quals').innerHTML = qualHtml(S.segEdit.q, ''); return; }
@@ -1845,7 +1865,7 @@ const ACTIONS = {
     if (e.b - e.a < 0.05) return toast('Ce segment est trop court : écartez le début et la fin.');
     if (!e.v[0] && !e.v[1] && e.q.level == null && !e.q.tags.length && !e.q.way) return toast('Donnez un avis ou un qualificatif.');
     const dir = {}; waysOf(pts).forEach((w, n) => { dir[w.back ? 'back' : 'fwd'] = e.v[n]; });
-    const s = { id: uid(), name: e.name.trim() || `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, ...dir, mark: mainMark(dir), ...e.q, type: t.type, trackId: t.id, pts, km: +(e.b - e.a).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
+    const s = { id: uid(), name: e.name.trim() || `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, ...dir, mark: mainMark(dir), ...(isForbidden(dir) ? { why: e.why || '' } : {}), ...e.q, type: t.type, trackId: t.id, pts, km: +(e.b - e.a).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
     S.segs.push(s); S.segEdit = null; if (e.note) { endNote(e.note); await saveNotes(); } await saveSegs(); guessWay(s); toast('Segment enregistré.'); render(true);
   },
   segshow: el => {
@@ -1874,13 +1894,14 @@ const ACTIONS = {
   },
   noteplace: el => {
     const n = S.notes.find(x => x.id === el.dataset.id), t = S.tracks.find(x => x.id === el.dataset.t), { a, b } = spanAt(t.pts, kmNear(t.pts, cumKm(t.pts), n.pos).km);
-    S.sel = t.id; S.segEdit = { a, b, next: 'a', name: '', v: ['', ''], q: { level: n.q.level ?? null, tags: [...(n.q.tags || [])], way: n.q.way || '' }, note: n.id };
+    S.sel = t.id; S.segEdit = { a, b, next: 'a', name: '', v: ['', ''], q: { level: n.q.level ?? null, tags: [...(n.q.tags || [])], way: n.q.way || '' }, why: reasonIn(n.text), note: n.id };
     render(true); setTimeout(() => map.fitBounds(L.latLngBounds(segRange().map(p => [p[0], p[1]])), { padding: [40, 40], maxZoom: 17 }), 50);
   },
   noteseg: async el => {
     const n = S.notes.find(x => x.id === el.dataset.id), s = S.segs.find(x => x.id === el.dataset.s), v = votes(n.q, s.pts), dir = { fwd: markOf(s, false), back: markOf(s, true) };
     waysOf(s.pts).forEach((w, i) => { if (v[i]) dir[w.back ? 'back' : 'fwd'] = v[i]; });
     Object.assign(s, dir, { updatedAt: Date.now() }); s.mark = mainMark(s);
+    if (isForbidden(s) && reasonIn(n.text)) s.why = reasonIn(n.text);
     if (n.q.level != null) s.level = n.q.level;
     if (n.q.tags?.length) s.tags = [...new Set([...(s.tags || []), ...n.q.tags])];
     if (n.q.way) { s.way = n.q.way; s.wayAuto = false; }
