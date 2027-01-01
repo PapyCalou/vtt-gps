@@ -2,6 +2,7 @@
 // { id, name, fwd, back, mark, type, trackId, pts: [[lat, lon, ele]], km, dplus, createdAt, updatedAt } ; un segment retiré devient { id, d: 1, updatedAt }.
 // fwd : avis dans le sens de la sortie, back : en sens inverse ; « like » (à privilégier), « avoid » (interdit : jamais proposé) ou '' (sans avis).
 // Qualificatifs facultatifs (voir QUALITIES) : level (nombre), tags (liste), way (type de voie) ; wayAuto : type de voie déduit d'OpenStreetMap, à confirmer.
+// why : raison d'une interdiction (voir REASONS), ou ''.
 // mark résume les deux. Les segments de la version 3.10 n'ont que lui : apprécié valait dans le sens roulé, mis à part dans les deux.
 
 import { hav, cumKm } from './geo.js';
@@ -17,6 +18,16 @@ export const QUALITIES = {
   tags:  [['agreable', 'Agréable'], ['vue', 'Joli point de vue']],
   way:   [['single', 'Single'], ['dfci', 'DFCI / piste'], ['petite', 'Petite route'], ['dep', 'Départementale'], ['nat', 'Nationale']],
 };
+
+/** Raisons d'une interdiction. */
+export const REASONS = [['prive', 'Propriété privée'], ['impraticable', 'Impraticable']];
+export const reasonLabel = k => REASONS.find(r => r[0] === k)?.[1] || '';
+
+/** Raison lue dans un texte : nom donné au segment, note dictée. */
+export function reasonIn(text) {
+  const s = (text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return /\b(propriete|chemin|terrain|domaine|voie)s? privee?s?\b/.test(s) ? 'prive' : /\b(impraticable|non praticable|infaisable)s?\b/.test(s) ? 'impraticable' : '';
+}
 
 /** Ajoute ou retire un qualificatif ; level et way n'ont qu'une valeur, tags en accepte plusieurs. */
 export function toggleQuality(q, key, value) {
@@ -45,6 +56,17 @@ export const markOf = (s, back) => (s.fwd === undefined ? (s.mark === 'like' && 
 
 /** Avis résumé : apprécié dès qu'un sens l'est. */
 export const mainMark = s => { const m = [markOf(s, false), markOf(s, true)]; return m.includes('like') ? 'like' : m.includes('avoid') ? 'avoid' : ''; };
+
+export const isForbidden = s => markOf(s, false) === 'avoid' || markOf(s, true) === 'avoid';
+
+/** Raison de l'interdiction. Les segments interdits avant la version 3.33 n'en ont pas : leur nom la donne parfois. */
+export const whyOf = s => (!isForbidden(s) ? '' : s.why ?? reasonIn(s.name));
+
+/** Place du panneau : au milieu si les deux sens sont interdits, sinon à l'entrée du sens interdit. */
+export function signAt(s) {
+  const c = cumKm(s.pts), f = markOf(s, false) === 'avoid', b = markOf(s, true) === 'avoid';
+  return pointAt(s.pts, c, f && b ? c[c.length - 1] / 2 : f ? 0 : c[c.length - 1]);
+}
 
 /** Les deux sens d'un tracé, la descente d'abord ; sur un tracé presque plat, on parle du sens de la sortie. */
 export function waysOf(pts) {
