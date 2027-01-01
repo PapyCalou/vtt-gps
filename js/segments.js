@@ -8,7 +8,7 @@
 import { hav, cumKm } from './geo.js';
 
 export const MARKS = {
-  like:  { label: 'À privilégier',color: '#0b9e4f' },
+  like:  { label: 'Favori',        color: '#0b9e4f' },
   avoid: { label: 'Interdit',      color: '#2b2b2b' },
 };
 

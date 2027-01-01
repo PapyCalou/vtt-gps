@@ -128,7 +128,7 @@ function visible() {
 // Parcours mémorisés, le dernier ajouté en premier.
 const plansShown = () => plans().filter(t => !S.pType || t.type === S.pType).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-/* ---------- Segments privilégiés, interdits, qualifiés ---------- */
+/* ---------- Segments favoris, interdits, qualifiés ---------- */
 
 const segsOf = type => S.segs.filter(s => !s.d && (!type || s.type === type));
 const segSig = type => segsOf(type).map(s => s.id + s.updatedAt + markOf(s, false) + markOf(s, true)).join('|');
@@ -145,7 +145,7 @@ function marksOf(t) {
 const shownSegs = t => [...new Set([...marksOf(t).segs, ...segsOf(t.type).filter(s => s.trackId === t.id)])];
 const marksScore = t => { const m = marksOf(t); return markScore(m.like / t.stats.km, m.avoid / t.stats.km); };
 function marksTags(t) {
-  const m = marksOf(t), tag = (k, km) => km >= 0.1 ? `<span class="tag mark" style="--mc:var(--${k})">${fr(km, 1)} km ${k === 'like' ? 'privilégiés' : 'interdits'}</span>` : '';
+  const m = marksOf(t), tag = (k, km) => km >= 0.1 ? `<span class="tag mark" style="--mc:var(--${k})">${fr(km, 1)} km ${k === 'like' ? 'favoris' : 'interdits'}</span>` : '';
   return tag('like', m.like) + tag('avoid', m.avoid);
 }
 
@@ -256,7 +256,7 @@ const NOTE_WAYS = [['down', 'En descente'], ['up', 'En montée']];
 function noteButtons() {
   const q = noteQ(), on = (k, v) => k === 'tags' ? !!q.tags?.includes(v) : q[k] === v;
   return `<div class="note-chips">${NOTE_CHIPS.map(([k, v, label]) => `<button data-act="noteset" data-k="${k}" data-v="${v}" aria-pressed="${on(k, v)}">${label}</button>`).join('')}</div>
-  ${NOTE_WAYS.map(([k, label]) => `<div class="way"><span>${label}</span><div class="seg3" role="group" aria-label="${label}">${[['like', 'Privilégier'], ['', 'Sans avis'], ['avoid', 'Interdire']]
+  ${NOTE_WAYS.map(([k, label]) => `<div class="way"><span>${label}</span><div class="seg3" role="group" aria-label="${label}">${[['like', '★ Favori'], ['', 'Sans avis'], ['avoid', 'Interdire']]
     .map(([v, l]) => `<button data-act="noteset" data-k="${k}" data-v="${v}" aria-pressed="${(q[k] || '') === v}">${l}</button>`).join('')}</div></div>`).join('')}`;
 }
 function viewNote() {
@@ -404,9 +404,9 @@ function drawTracks(fit) {
   else if (fit && list.length) map.fitBounds(L.latLngBounds(list.flatMap(t => t.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] });
 }
 
-// Panneau sur chaque segment interdit, étoile sur chaque segment à privilégier ; les toucher dit le sens et la raison, sauf pendant le choix d'une portion, où l'on vise le tracé.
+// Panneau sur chaque segment interdit, étoile sur chaque segment favori ; les toucher dit le sens et la raison, sauf pendant le choix d'une portion, où l'on vise le tracé.
 const SIGNS = {
-  like: { word: 'à privilégier', both: 'À privilégier dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#fff" stroke="#0b9e4f" stroke-width="2"/><path d="M13 4.5l2.5 5.4 5.9.7-4.4 4 1.2 5.8-5.2-2.9-5.2 2.9 1.2-5.8-4.4-4 5.9-.7z" fill="#ffb300" stroke="#8a5a00" stroke-width="1" stroke-linejoin="round"/>' },
+  like: { word: 'favori', both: 'Favori dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#fff" stroke="#0b9e4f" stroke-width="2"/><path d="M13 4.5l2.5 5.4 5.9.7-4.4 4 1.2 5.8-5.2-2.9-5.2 2.9 1.2-5.8-4.4-4 5.9-.7z" fill="#ffb300" stroke="#8a5a00" stroke-width="1" stroke-linejoin="round"/>' },
   avoid: { word: 'interdit', both: 'Interdit dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#c8102e" stroke="#fff" stroke-width="2"/><rect x="5.5" y="10.5" width="15" height="5" rx="1" fill="#fff"/>' },
 };
 function drawSigns(segs) {
@@ -835,7 +835,7 @@ function bindProfile(t) {
 }
 
 // Un avis pour chaque sens : en descendant, en montant. `attr` désigne le segment, `get` donne l'avis actuel d'un sens.
-const waysHtml = (pts, attr, get, why) => waysOf(pts).map((w, n) => `<div class="way"><span>${w.label}</span><div class="seg3" role="group" aria-label="${w.label}">${[['like', 'Privilégier'], ['', 'Sans avis'], ['avoid', 'Interdire']]
+const waysHtml = (pts, attr, get, why) => waysOf(pts).map((w, n) => `<div class="way"><span>${w.label}</span><div class="seg3" role="group" aria-label="${w.label}">${[['like', '★ Favori'], ['', 'Sans avis'], ['avoid', 'Interdire']]
   .map(([k, label]) => `<button data-act="segway" ${attr} data-n="${n}" data-v="${k}" aria-pressed="${get(w, n) === k}">${label}</button>`).join('')}</div></div>`).join('')
   + (waysOf(pts).every((w, n) => get(w, n) === 'avoid') ? '' : `<button class="btn ban" data-act="segban" ${attr}>Interdire dans les deux sens</button>`)
   + (waysOf(pts).some((w, n) => get(w, n) === 'avoid') ? `<div class="way why"><span>Raison de l'interdiction (facultatif)</span><div class="quals" role="group" aria-label="Raison de l'interdiction">${REASONS.map(([k, label]) => `<button data-act="segwhy" ${attr} data-v="${k}" aria-pressed="${why === k}">${label}</button>`).join('')}</div></div>` : '');
@@ -854,6 +854,7 @@ function segRow(s) {
     <input class="title-input seg-name" type="text" data-sn="${s.id}" id="sn-${s.id}" value="${esc(s.name)}" aria-label="Nom du segment">
     <span class="sub">${TYPES[s.type].label} · ${fr(s.km, 1)} km · ${fr(climb(s.pts))} m D+ · ${fr(climb([...s.pts].reverse()))} m D−</span>
     ${both.length + quals.length ? `<span class="foot">${both.join('')}${quals.join('')}</span>` : ''}
+    ${!says.length && !open ? '<span class="sub">Pour afficher l\'étoile, touchez « Modifier », puis « ★ Favori ».</span>' : ''}
     ${open ? waysHtml(s.pts, attr, w => markOf(s, w.back), whyOf(s)) + qualHtml(s, attr) : ''}
     <span class="foot"><button class="btn" data-act="segopen" ${attr} aria-expanded="${open}">${open ? 'Terminé' : 'Modifier'}</button><button class="btn" data-act="segshow" ${attr}>Voir</button>${open ? `<button class="btn danger" data-act="segdel" ${attr}>Retirer</button>` : ''}</span></div></li>`;
 }
@@ -862,8 +863,8 @@ function viewSegments() {
   const all = segsOf().sort((a, b) => a.name.localeCompare(b.name, 'fr')), part = (k, title) => { const l = all.filter(s => mainMark(s) === k); return l.length ? `<h2>${title}</h2><ul class="cards">${l.map(segRow).join('')}</ul>` : ''; };
   return `<button class="back" data-act="segback">‹ Toutes les sorties</button>
   <div class="ph"><h1>Mes segments</h1></div>
-  <p class="muted small">Les boucles proposées dans « Idées » passent de préférence par les segments à privilégier, dans le sens choisi. Un segment interdit n'est jamais proposé dans le sens interdit.</p>
-  ${all.length ? part('like', 'À privilégier') + part('avoid', 'Interdits') + part('', 'Sans avis') : '<div class="empty"><p><b>Aucun segment pour l\'instant.</b></p><p class="muted">Ouvrez une sortie, puis touchez « Marquer un segment ».</p></div>'}`;
+  <p class="muted small">Les boucles proposées dans « Idées » passent de préférence par les segments favoris ★, dans le sens choisi. Un segment interdit n'est jamais proposé dans le sens interdit.</p>
+  ${all.length ? part('like', '★ Favoris') + part('avoid', 'Interdits') + part('', 'Sans avis') : '<div class="empty"><p><b>Aucun segment pour l\'instant.</b></p><p class="muted">Ouvrez une sortie, puis touchez « Marquer un segment ».</p></div>'}`;
 }
 
 function segInfo() {
@@ -1827,7 +1828,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.36 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
+  <p class="muted small">VTT-GPS version 3.38 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {
