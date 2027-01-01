@@ -1,5 +1,5 @@
 import { TYPES, LEVELS, analyse, difficulty, estimate, fmtDur, hav, cumKm, bearing, turn, heading } from './geo.js';
-import { MARKS, QUALITIES, toggleQuality, wayKind, wayLabel, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, pointAt, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
+import { MARKS, QUALITIES, REASONS, reasonLabel, reasonIn, isForbidden, whyOf, signAt, joinPath, passes, closest, toggleQuality, wayKind, wayLabel, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, pointAt, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
 import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
 import { syncNow, askGarmin, garminAnswer } from './sync.js';
@@ -8,6 +8,9 @@ import { trimSpurs, overlapOf } from './spurs.js';
 import { splice } from './edit.js';
 import { parseNote, parseSiri, noteWords, ridesAt, spanAt, votes } from './note.js';
 import { SLOPES, FLAT, grader, slopes } from './slope.js';
+import { arrowsOn } from './arrows.js';
+import { CLIMBS, tuneProfile, fitOf, missOf, climbsOn } from './prefs.js';
+import { dfciOf, loadFor, load as loadDfci, tilesIn, linesOf } from './dfci.js';
 import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { loadRegions, placeOf } from './regions.js';
 
@@ -25,11 +28,11 @@ const S = {
   ht: [], htSha: null, htOpen: false, htView: 'mois', htYear: '', htMax: 20,
   garmin: { msg: '', busy: false },
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique', flat: FLAT },
-  tab: 'sorties', sel: null, editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
+  tab: 'sorties', sel: null, queue: [], editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
-  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '' }, ideaRes: null, ideaFavs: null, loopFavs: null,
+  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '', up: false, upMin: 10, down: false }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null, picking: null,
-  notes: [], note: null,
+  notes: [], note: null, bareOnce: false,
   edit: null, pType: '', mapOf: 'sorties',
 };
 
@@ -60,12 +63,12 @@ const factor = type => personal().factors[type];
 const calcLevel = (type, st) => difficulty(estimate(type, st.km, st.dplus, factor(type)), personal().usual[TYPES[type].bike]);
 const durOf = t => t.stats.mov ?? estimate(t.type, t.stats.km, t.stats.dplus, factor(t.type));
 const levelOf = t => t.diff != null ? t.diff : calcLevel(t.type, t.stats);
-// Sortie faite dont la difficulté ressentie n'a pas encore été notée ; l'accueil ne la demande que pour les sorties récentes.
-const toRate = t => !isPlan(t) && t.diff == null;
+// Sortie faite dont la difficulté ressentie n'a pas encore été notée, sauf « Ne pas noter » ; l'accueil ne la demande que pour les sorties récentes.
+const toRate = t => !isPlan(t) && t.diff == null && !t.noAsk;
 const ASK_DAYS = 14;
 function askList() {
   const since = new Date(Date.now() - ASK_DAYS * 864e5).toISOString().slice(0, 10);
-  return S.tracks.filter(t => toRate(t) && !t.noAsk && (t.date || '') >= since).sort((a, b) => b.date.localeCompare(a.date));
+  return S.tracks.filter(t => toRate(t) && (t.date || '') >= since).sort((a, b) => b.date.localeCompare(a.date));
 }
 const fromMe = t => S.pos ? hav(S.pos, t.pts[0]) / 1000 : null;
 const placeOfTrack = t => placeOf(t.pts[0]);
@@ -126,7 +129,7 @@ function visible() {
 // Parcours mémorisés, le dernier ajouté en premier.
 const plansShown = () => plans().filter(t => !S.pType || t.type === S.pType).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-/* ---------- Segments privilégiés, interdits, qualifiés ---------- */
+/* ---------- Segments favoris, interdits, qualifiés ---------- */
 
 const segsOf = type => S.segs.filter(s => !s.d && (!type || s.type === type));
 const segSig = type => segsOf(type).map(s => s.id + s.updatedAt + markOf(s, false) + markOf(s, true)).join('|');
@@ -139,30 +142,85 @@ function marksOf(t) {
   const m = measure(t.pts, segsOf(t.type)); marksCache.set(t, { sig, m });
   return m;
 }
+// Segments montrés avec une sortie : ceux qu'elle emprunte, et ceux marqués depuis elle, même prolongés par un chemin jamais pris.
+const shownSegs = t => [...new Set([...marksOf(t).segs, ...segsOf(t.type).filter(s => s.trackId === t.id)])];
 const marksScore = t => { const m = marksOf(t); return markScore(m.like / t.stats.km, m.avoid / t.stats.km); };
 function marksTags(t) {
-  const m = marksOf(t), tag = (k, km) => km >= 0.1 ? `<span class="tag mark" style="--mc:var(--${k})">${fr(km, 1)} km ${k === 'like' ? 'privilégiés' : 'interdits'}</span>` : '';
+  const m = marksOf(t), tag = (k, km) => km >= 0.1 ? `<span class="tag mark" style="--mc:var(--${k})">${fr(km, 1)} km ${k === 'like' ? 'favoris' : 'interdits'}</span>` : '';
   return tag('like', m.like) + tag('avoid', m.avoid);
 }
 
 // Un tracé qui emprunte un segment interdit n'est jamais proposé.
 const isBanned = t => marksOf(t).avoid > 0;
+// Segments interdits dans les deux sens à moins de 10 km de ces points : tout calcul de chemin les contourne.
+const bansNear = (type, pts) => segsOf(type).filter(s => markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' && Math.min(...s.pts.flatMap(q => pts.map(p => hav(p, q)))) < 10000);
+const banNames = segs => segs.map(s => `« ${s.name} »`).join(' et ');
 const bannedError = () => Object.assign(new Error('interdit'), { status: 400, banned: true });
 const BANNED_MSG = 'Les boucles trouvées passaient toutes par un segment interdit. Essayez un autre départ, une autre direction ou une autre distance.';
 
 async function saveSegs() { await db.setKV('segs', S.segs); scheduleSync(); }
 
 // Choix d'un segment sur une sortie : a et b en km, `next` indique ce que le prochain toucher sur la carte va placer.
+// hasA, hasB : début et fin déjà choisis ; from : passages de la sortie au point de début touché.
+// ext : chemins jamais pris ajoutés avant le début (a) et après la fin (b), dans le sens du segment ; `add` : côté que le prochain toucher prolonge.
 function segTap(p) {
-  const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), k = kmNear(t.pts, c, p, e.next === 'b' ? e.a : 0);
-  if (k.d > 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8) * 40) return toast('Touchez plus près du tracé.');
-  if (e.next === 'a') { e.a = k.km; if (e.b <= e.a) e.b = c[c.length - 1]; e.next = 'b'; }
-  else { if (k.km < e.a) [e.a, e.b] = [k.km, e.a]; else e.b = k.km; e.next = 'a'; }
+  if (S.segEdit.add) return segAddPath(p);
+  const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), at = passes(t.pts, c, p);
+  if (Math.min(...at.map(x => x.d)) > 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8) * 40) return toast('Touchez plus près du tracé. Pour un chemin jamais pris, touchez d\'abord « Commencer » ou « Finir sur un autre chemin ».');
+  const k = e.next, o = k === 'a' ? 'b' : 'a', fixed = e.ext?.[o]; e.joined = ''; delete e.ext?.[k];
+  if (k === 'a' && !fixed) { e.a = e.b = at[0].km; e.from = at; e.hasA = true; e.hasB = false; e.next = 'b'; return render(); }
+  // Le premier point garde tous ses passages : sur un aller-retour, on retient la portion la plus courte entre les deux points.
+  const near = closest(e.from || [{ km: e[o], d: 0 }], at);
+  e[o] = near.a; e[k] = near.b; e.hasA = e.hasB = true; e.from = null; e.next = 'a';
+  if (e.b < e.a) { [e.a, e.b] = [e.b, e.a]; if (fixed) e.ext = { [k]: [...fixed].reverse() }; }
   render();
 }
 function segRange() {
   const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel);
-  return slice(t.pts, cumKm(t.pts), e.a, e.b);
+  return [...(e.ext?.a || []).slice(0, -1), ...slice(t.pts, cumKm(t.pts), e.a, e.b), ...(e.ext?.b || []).slice(1)];
+}
+const pathKm = pts => { const c = cumKm(pts); return c[c.length - 1]; };
+
+// Chemin de la carte, du point touché jusqu'à la sortie, ou jusqu'au chemin déjà ajouté de ce côté.
+async function segAddPath(p) {
+  const e = S.segEdit, k = e.add, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), had = e.ext?.[k];
+  if (e.busy) return toast('Calcul en cours, un instant…');
+  // On vise le début ou la fin choisis ; sans portion choisie, l'endroit de la sortie le plus proche du point touché.
+  const [lo, hi] = e.hasA ? [e.a, e.b] : [0, c[c.length - 1]], whole = !e.hasA;
+  const from = had ? (k === 'a' ? had[0] : had[had.length - 1]) : pointAt(t.pts, c, whole ? kmNear(t.pts, c, p).km : e[k]);
+  if (hav(p, from) > 10000) return toast('Ce point est trop loin du segment.');
+  e.busy = true; e.msg = e.joined = ''; render();
+  try {
+    let route;
+    try { route = await brRoute(t.type, [p, from.slice(0, 2)], bansNear(t.type, [p, from])); }
+    catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(t.type, [p, from.slice(0, 2)], bansNear(t.type, [p, from]))); }
+    if (S.segEdit !== e || e.add !== k) return;
+    const px = 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8);
+    if (hav(p, route[0]) > Math.max(60, 40 * px)) e.msg = 'Aucun chemin connu à cet endroit. Touchez plus près d\'un chemin de la carte.';
+    else if (had) {
+      // Le chemin prolongé repart de son bout, ou du croisement où le nouveau le quitte ; un toucher dessus le raccourcit.
+      const old = k === 'a' ? had : [...had].reverse(), oc = cumKm(old), end = oc[oc.length - 1], j = joinPath(old, oc, 0, end, route);
+      const way = [...j.pts.slice(0, -1), ...slice(old, oc, j.km, end)];
+      e.ext[k] = k === 'a' ? way : way.reverse();
+    } else {
+      const j = joinPath(t.pts, c, lo, hi, route);
+      if (!j.pts.length) e.msg = 'Ce point est déjà sur la portion choisie. Touchez l\'autre chemin, là où le segment doit ' + (k === 'a' ? 'commencer.' : 'finir.');
+      else if (e.hasB && e.b > e.a && (k === 'a' ? e.b - j.km : j.km - e.a) < 0.05) e.msg = `Ce chemin touche ${k === 'a' ? 'la fin' : 'le début'} de la portion choisie. Touchez plutôt « ${SEG_ADD[k === 'a' ? 'b' : 'a']} ».`;
+      else {
+        if (!whole && Math.abs(j.km - e[k]) > 0.1) e.joined = `Ce chemin rejoint la sortie au km ${fr(j.km, 1)} : la portion ${k === 'a' ? 'commence' : 'finit'} là.`;
+        if (!whole) (e.was ||= {})[k] = e[k];
+        e[k] = j.km; if (whole || !e.hasB) e[k === 'a' ? 'b' : 'a'] = j.km;
+        e.hasA = true; e.from = e.hasB ? null : passes(t.pts, c, pointAt(t.pts, c, j.km)); e.next = k === 'a' && !e.hasB ? 'b' : 'a'; if (k === 'b') e.hasB = true; (e.ext ||= {})[k] = k === 'a' ? j.pts : j.pts.reverse();
+      }
+    }
+  } catch (err) {
+    if (S.segEdit !== e) return;
+    e.msg = !err.status ? 'Le service de calcul est injoignable. Vérifiez votre connexion.' : err.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.' : 'Aucun chemin trouvé par ce point. Essayez plus près d\'un chemin.';
+  } finally {
+    const way = e.ext?.[k], bans = way && !e.msg ? [...measure(way, segsOf(t.type)).bad.keys()] : [];
+    if (bans.length) e.msg = `Attention : ce chemin passe par ${banNames(bans)}, que vous avez interdit.`;
+    e.busy = false; if (S.segEdit === e) render();
+  }
 }
 
 /* ---------- Noter ici : avis donné sur place, placé sur la sortie au retour ---------- */
@@ -170,13 +228,6 @@ function segRange() {
 const openNotes = () => S.notes.filter(n => !n.d).sort((a, b) => a.at - b.at);
 async function saveNotes() { await db.setKV('notes', S.notes); scheduleSync(); }
 const endNote = id => { const k = S.notes.findIndex(n => n.id === id); if (k >= 0) S.notes[k] = { id, d: 1, updatedAt: Date.now() }; };
-
-// Bouton Lap du Garmin pressé en roulant : la récupération range ces repères dans la sortie (`laps`), chacun devient une note à compléter.
-async function lapNotes() {
-  const known = new Set(S.notes.map(n => n.id)), fresh = S.tracks.flatMap(t => (t.laps || []).map(([lat, lon, at]) => ({ id: `l${t.id}-${at}`, at, pos: [lat, lon], acc: 10, text: '', q: {}, lap: t.id, updatedAt: at }))).filter(n => !known.has(n.id));
-  if (!fresh.length) return;
-  S.notes.push(...fresh); await saveNotes();
-}
 
 // S.note : note en cours. `set` garde ce qui a été touché à la main, qui l'emporte sur ce qui est compris dans la phrase.
 const noteQ = () => ({ ...parseNote(S.note.text), ...S.note.set });
@@ -203,7 +254,7 @@ async function saveNote() {
   noteStop(); S.note = null;
   S.notes.push({ id: uid(), at: n.at, pos: n.pos, acc: n.acc, text, q, updatedAt: Date.now() });
   try { await saveNotes(); toast('Noté. Vous le placerez sur la sortie au retour.'); } catch (_) { toast('La note n\'a pas pu être enregistrée sur cet appareil.'); }
-  render(true);
+  S.bareOnce = true; render(); setTimeout(() => map.setView(n.pos, Math.max(map.getZoom(), 16)), 50);
 }
 
 // Notes dictées à Siri : le raccourci les ajoute à un fichier texte, relu en entier à chaque fois ; celles déjà reçues sont ignorées.
@@ -219,7 +270,7 @@ const NOTE_WAYS = [['down', 'En descente'], ['up', 'En montée']];
 function noteButtons() {
   const q = noteQ(), on = (k, v) => k === 'tags' ? !!q.tags?.includes(v) : q[k] === v;
   return `<div class="note-chips">${NOTE_CHIPS.map(([k, v, label]) => `<button data-act="noteset" data-k="${k}" data-v="${v}" aria-pressed="${on(k, v)}">${label}</button>`).join('')}</div>
-  ${NOTE_WAYS.map(([k, label]) => `<div class="way"><span>${label}</span><div class="seg3" role="group" aria-label="${label}">${[['like', 'Privilégier'], ['', 'Sans avis'], ['avoid', 'Interdire']]
+  ${NOTE_WAYS.map(([k, label]) => `<div class="way"><span>${label}</span><div class="seg3" role="group" aria-label="${label}">${[['like', '★ Favori'], ['', 'Sans avis'], ['avoid', 'Interdire']]
     .map(([v, l]) => `<button data-act="noteset" data-k="${k}" data-v="${v}" aria-pressed="${(q[k] || '') === v}">${l}</button>`).join('')}</div></div>`).join('')}`;
 }
 function viewNote() {
@@ -239,9 +290,9 @@ function notesHtml() {
   const when = n => new Date(n.at).toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   return `<div class="box ask"><p><b>${plural(list.length, 'note')} à placer</b></p><p class="muted small">Un avis compte dans les boucles proposées une fois placé sur un segment.</p>
   ${list.map(n => {
-    const at = ridesAt(n, n.lap ? S.tracks.filter(t => t.id === n.lap) : S.tracks), best = at[0], seg = n.lap ? null : segNear(n), words = noteWords(n.q);
-    return `<div class="note"><p><b>${esc(words || n.text || 'Repère du Garmin')}</b></p>${words && n.text ? `<p class="small">« ${esc(n.text)} »</p>` : ''}<p class="muted small">${when(n)}${best?.same ? '' : best ? '. La sortie de ce jour n\'est pas encore arrivée.' : '. Aucune trace ne passe encore ici : attendez l\'arrivée de la sortie Garmin.'}</p>
-      <div class="row">${best ? `<button class="btn${best.same ? ' primary' : ''}" data-act="noteplace" data-id="${n.id}" data-t="${best.t.id}">${n.lap ? 'Qualifier' : 'Placer'} sur « ${esc(best.t.name)} »</button>` : ''}${seg ? `<button class="btn" data-act="noteseg" data-id="${n.id}" data-s="${seg.id}">Compléter le segment « ${esc(seg.name)} »</button>` : ''}<button class="btn" data-act="noteshow" data-id="${n.id}">Voir</button><button class="btn danger" data-act="notedel" data-id="${n.id}">Effacer</button></div></div>`;
+    const at = ridesAt(n, S.tracks), best = at[0], seg = segNear(n), words = noteWords(n.q);
+    return `<div class="note"><p><b>${esc(words || n.text)}</b></p>${words && n.text ? `<p class="small">« ${esc(n.text)} »</p>` : ''}<p class="muted small">${when(n)}${best?.same ? '' : best ? '. La sortie de ce jour n\'est pas encore arrivée.' : '. Aucune trace ne passe encore ici : attendez l\'arrivée de la sortie Garmin.'}</p>
+      <div class="row">${best ? `<button class="btn${best.same ? ' primary' : ''}" data-act="noteplace" data-id="${n.id}" data-t="${best.t.id}">Placer sur « ${esc(best.t.name)} »</button>` : ''}${seg ? `<button class="btn" data-act="noteseg" data-id="${n.id}" data-s="${seg.id}">Compléter le segment « ${esc(seg.name)} »</button>` : ''}<button class="btn" data-act="noteshow" data-id="${n.id}">Voir</button><button class="btn danger" data-act="notedel" data-id="${n.id}">Effacer</button></div></div>`;
   }).join('')}</div>`;
 }
 function segNear(n) {
@@ -289,7 +340,7 @@ function toast(msg) {
 
 /* ---------- Carte ---------- */
 
-let map, trackLayer, segLine, posMarker, hoverMarker, pickMarker;
+let map, dfciNet, dfciToggle, trackLayer, arrowLayer, arrowPts, segLine, posMarker, hoverMarker, pickMarker;
 const LOOP_COLORS = ['#7b2cbf', '#0077b6', '#c2185b'];
 function initMap() {
   map = L.map('map', { zoomControl: false, renderer: L.canvas({ tolerance: 10 }) }).setView([46.6, 2.4], 6);
@@ -304,9 +355,16 @@ function initMap() {
     'OpenStreetMap': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }),
   };
   (base[S.settings.base] || base['Topographique']).addTo(map);
-  L.control.layers(base, null, { position: 'topright' }).addTo(map);
+  // Pistes DFCI sous les tracés : toutes celles de la carte (au choix, et toujours pendant la modification d'un tracé), et la bande jaune du tracé choisi.
+  for (const [pane, z] of [['dfcinet', 380], ['dfci', 390]]) { const el = map.createPane(pane); el.style.zIndex = z; el.style.pointerEvents = 'none'; }
+  dfciNet = L.layerGroup().addTo(map); dfciToggle = L.layerGroup();
+  if (S.settings.dfci) dfciToggle.addTo(map);
+  L.control.layers(base, { 'Pistes DFCI': dfciToggle }, { position: 'topright' }).addTo(map);
+  const flip = on => e => { if (e.layer !== dfciToggle) return; S.settings.dfci = on; saveSettings(); drawNet(); if (on && map.getZoom() < NET_ZOOM) toast('Zoomez sur la carte pour voir les pistes DFCI.'); };
+  map.on('overlayadd', flip(true)); map.on('overlayremove', flip(false)); map.on('moveend', drawNet);
   map.on('baselayerchange', e => { S.settings.base = e.name; saveSettings(); });
   trackLayer = L.layerGroup().addTo(map);
+  map.on('moveend', drawArrows);
   // Dans la rubrique Idées, un clic sur la carte place le point de départ de la boucle à créer.
   map.on('click', e => {
     if (S.edit) return editTap([e.latlng.lat, e.latlng.lng]);
@@ -318,25 +376,35 @@ function initMap() {
   });
 }
 
+// Traces masquées pour voir les chemins du fond de carte : au choix (retenu sur l'appareil), ou le temps de regarder une note.
+const bare = () => S.bareOnce || !!S.settings.bare;
+function drawBareBtn(show) { const b = $('#bare'); b.hidden = !show; b.textContent = bare() ? 'Afficher les traces' : 'Masquer les traces'; }
+// Notes encore à placer : un repère à toucher.
+function drawNotes() {
+  for (const n of openNotes()) trackLayer.addLayer(L.circleMarker(n.pos, { radius: 9, color: '#fff', weight: 3, fillColor: '#7b2cbf', fillOpacity: 1, bubblingMouseEvents: false }).bindPopup(esc(noteWords(n.q) || n.text)));
+}
+
 // Quand une sortie est choisie ou qu'un parcours est proposé dans Idées, lui seul est tracé : les autres sorties le rendraient illisible.
 function drawTracks(fit) {
-  trackLayer.clearLayers(); hoverMarker = segLine = null;
-  showPick();
+  trackLayer.clearLayers(); hoverMarker = segLine = arrowLayer = arrowPts = null;
+  drawNet();
+  showPick(); drawBareBtn(false);
   if (S.picking) return drawPicking(fit);
   if (S.edit) return drawEdit(fit);
   const planMap = S.tab === 'parcours' || (S.tab === 'carte' && S.mapOf === 'parcours');
   const showLoops = !S.sel && !!S.loops?.length && (S.tab === 'idees' || (S.tab === 'carte' && S.loopMap));
   const selected = S.tracks.filter(t => t.id === S.sel);
   const list = S.sel ? selected : showLoops || S.segList ? [] : planMap ? plansShown() : visible();
-  let selLine;
-  for (const t of list) {
+  const all = !S.sel && !showLoops && !S.segList && !planMap, hide = all && bare(); let selLine;
+  drawBareBtn(all);
+  for (const t of hide ? [] : list) {
     const isSel = t.id === S.sel, color = TYPES[t.type].color;
     const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: 0.9 });
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
-    if (isSel) drawSlopes(t, S.segEdit ? [] : marksOf(t).segs.map(s => ({ pts: s.pts, mark: mainMark(s) })));
-    trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: isSel ? 7 : 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
-    if (isSel) selLine = line;
+    if (isSel) { if (!S.segEdit) drawDfci(t); drawSlopes(t, S.segEdit ? [] : shownSegs(t).map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
+    if (!isSel) trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
+    if (isSel) { selLine = line; drawSigns(S.segEdit ? segsOf(t.type) : shownSegs(t)); drawEnds(t); arrowPts = t.pts; drawArrows(); }
   }
   if (showLoops) {
     S.loops.forEach((lp, i) => {
@@ -345,17 +413,35 @@ function drawTracks(fit) {
       line.on('click', () => { S.loopSel = i; render(); }); trackLayer.addLayer(line);
     });
     // La boucle choisie passe au-dessus des autres, puis les départs.
-    const cur = S.loops[S.loopSel]; if (cur) drawSlopes(cur, marksOf(cur).parts);
+    const cur = S.loops[S.loopSel]; if (cur) { drawDfci(cur); drawSlopes(cur, marksOf(cur).parts); arrowPts = cur.pts; drawArrows(); }
     S.loops.forEach((lp, i) => trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: i === S.loopSel ? 8 : 6, color: '#fff', weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false })));
+    if (cur) drawSigns(segsOf(cur.type));
     if (fit) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   }
   if (S.segEdit) drawSegEdit();
-  else if (!S.sel) for (const s of S.tab === 'idees' || showLoops || planMap ? [] : segsOf(S.segList ? '' : S.f.type)) drawSeg(s.pts, mainMark(s), s);
+  else if (!S.sel) for (const s of S.tab === 'idees' || showLoops || planMap ? [] : segsOf(S.segList ? '' : S.f.type)) { drawSeg(s.pts, mainMark(s), s); drawSigns([s]); }
+  if (all && S.tab !== 'idees') drawNotes();
   const target = S.segFit && S.segs.find(s => s.id === S.segFit && !s.d); S.segFit = null;
   if (target) return map.fitBounds(L.latLngBounds(target.pts.map(p => [p[0], p[1]])), { padding: [30, 30], maxZoom: 16 });
   if (S.segList && !S.sel) { const all = segsOf(); if (fit && all.length) map.fitBounds(L.latLngBounds(all.flatMap(s => s.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   if (selLine) { if (fit) map.fitBounds(selLine.getBounds(), { padding: [30, 30] }); }
   else if (fit && list.length) map.fitBounds(L.latLngBounds(list.flatMap(t => t.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] });
+}
+
+// Panneau sur chaque segment interdit, étoile sur chaque segment favori ; les toucher dit le sens et la raison, sauf pendant le choix d'une portion ou une retouche, où l'on vise la carte.
+const SIGNS = {
+  like: { word: 'favori', both: 'Favori dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#fff" stroke="#0b9e4f" stroke-width="2"/><path d="M13 4.5l2.5 5.4 5.9.7-4.4 4 1.2 5.8-5.2-2.9-5.2 2.9 1.2-5.8-4.4-4 5.9-.7z" fill="#ffb300" stroke="#8a5a00" stroke-width="1" stroke-linejoin="round"/>' },
+  avoid: { word: 'interdit', both: 'Interdit dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#c8102e" stroke="#fff" stroke-width="2"/><rect x="5.5" y="10.5" width="15" height="5" rx="1" fill="#fff"/>' },
+};
+function drawSigns(segs) {
+  for (const s of segs) for (const [k, sign] of Object.entries(SIGNS)) {
+    const ways = waysOf(s.pts).filter(w => markOf(s, w.back) === k); if (!ways.length) continue;
+    const p = signAt(s, k), why = k === 'avoid' && reasonLabel(whyOf(s)), free = !S.segEdit && !S.edit;
+    const icon = L.divIcon({ className: 'sign', iconSize: [26, 26], html: `<svg viewBox="0 0 26 26" aria-hidden="true">${sign.svg}</svg>` });
+    const m = L.marker([p[0], p[1]], { icon, interactive: free, keyboard: free, title: free ? `${MARKS[k].label} : ${s.name}` : '' });
+    if (free) m.bindPopup(`<b>${esc(s.name)}</b><br>${ways.length > 1 ? sign.both : `${ways[0].label} : ${sign.word}`}${why ? `<br>Raison : ${why.toLowerCase()}` : ''}`, { maxWidth: 190, autoPanPaddingTopLeft: [70, 12], autoPanPaddingBottomRight: [60, 12] });
+    trackLayer.addLayer(m);
+  }
 }
 
 // Un segment marqué : trait coloré bordé de blanc, en pointillés quand il est à éviter, gris quand il est sans avis.
@@ -375,15 +461,82 @@ function drawSlopes(t, marked) {
   if (!s) { for (const p of marked) drawSeg(p.pts, p.mark); return; }
   const line = (pts, o) => trackLayer.addLayer(L.polyline(pts.map(p => [p[0], p[1]]), { opacity: 1, interactive: false, ...o }));
   for (const p of marked) line(p.pts, { color: MARKS[p.mark]?.color || '#7a8a84', weight: 16, dashArray: p.mark === 'avoid' ? '3 9' : null, lineCap: 'butt' });
+  // Le tracé recouvre la partie roulée du segment : il ne reste de ce trait que les chemins jamais pris.
+  for (const p of marked) { line(p.pts, { color: '#fff', weight: 10 }); line(p.pts, { color: MARKS[p.mark]?.color || '#7a8a84', weight: 5, dashArray: '8 8' }); }
   line(t.pts, { color: '#fff', weight: 10 });
   for (const r of s.runs) line(r.pts, { color: SLOPES[r.k].color, weight: 6 });
 }
 
-// Portion en cours de choix, redessinée pendant le déplacement des curseurs.
+/* Pistes DFCI */
+const DFCI = { fill: '#ffd60a', edge: '#4a3b00' }, NET_ZOOM = 12;
+const dfciRenderers = {}, dfciLines = new Map();
+const dfciLine = (ll, pane, color, weight) => L.polyline(ll, { pane, renderer: dfciRenderers[pane] ||= L.canvas({ pane }), color, weight, opacity: 1, lineCap: 'butt', interactive: false });
+/** Bande jaune sous les portions du tracé qui suivent une piste DFCI (absente pendant le marquage d'un segment, lui aussi en jaune) ; les pistes sont demandées à l'IGN la première fois. */
+function drawDfci(t) {
+  const d = dfciOf(t.pts); if (!d) return askDfci(t.pts);
+  for (const [color, weight] of [[DFCI.edge, 24], [DFCI.fill, 20]]) for (const r of d.runs) trackLayer.addLayer(dfciLine(r.pts.map(p => [p[0], p[1]]), 'dfci', color, weight));
+}
+const dfciAsked = new WeakMap();               // tracé -> 'wait' ou heure de l'échec
+async function askDfci(pts) {
+  const was = dfciAsked.get(pts); if (was === 'wait' || Date.now() - (was || 0) < 60000) return;
+  dfciAsked.set(pts, 'wait');
+  const ok = await loadFor(pts); dfciAsked.set(pts, ok ? 0 : Date.now());
+  if (ok) drawTracks(); fillDfci();
+}
+/** Toutes les pistes DFCI de la partie visible. */
+async function drawNet() {
+  dfciNet.clearLayers();
+  if (!(map.hasLayer(dfciToggle) || S.edit) || map.getZoom() < NET_ZOOM) return;
+  const b = map.getBounds(), keys = tilesIn({ s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() });
+  const missing = keys.some(k => !linesOf(k));
+  for (const k of keys) if (linesOf(k)) {
+    if (!dfciLines.has(k)) dfciLines.set(k, [DFCI.edge, DFCI.fill].map(color => dfciLine(linesOf(k), 'dfcinet', color, 3)));
+    dfciLines.get(k).forEach((l, i) => dfciNet.addLayer(l.setStyle({ weight: (map.getZoom() < 14 ? [3.5, 2] : [6, 3])[i] })));      // plus fin de loin, où les pistes se serrent
+  }
+  if (missing && await loadDfci(keys)) drawNet();
+}
+const dfciTarget = el => el.dataset.dfci === 'edit' ? S.edit?.cand || S.edit : el.dataset.dfci === 'loop' ? S.loops?.[el.dataset.n] : S.tracks.find(t => t.id === S.sel);
+/** Remplit les emplacements prévus dans la page, sans la redessiner : les pistes arrivent parfois après elle. */
+function fillDfci() {
+  for (const el of document.querySelectorAll('[data-dfci]')) {
+    const t = dfciTarget(el); if (!t) continue;
+    const d = dfciOf(t.pts); if (!d) askDfci(t.pts);
+    const pct = d && Math.round(d.share * 100);
+    el.innerHTML = d ? (d.km >= 0.1 ? `<i></i>DFCI <b>${fr(d.km, 1)} km</b>, ${pct ? `${pct} %` : 'moins de 1 %'} du tracé` : 'Pas de piste DFCI')
+      : dfciAsked.get(t.pts) === 'wait' ? 'Recherche des pistes DFCI…' : 'Pistes DFCI indisponibles : la carte de l\'IGN ne répond pas.';
+  }
+  for (const el of document.querySelectorAll('[data-pref]')) if (S.loops?.[el.dataset.pref]) el.innerHTML = prefHtml(S.loops[el.dataset.pref]);
+  const g = !S.segEdit && $('#dfciband'), d = g && dfciOf(S.tracks.find(t => t.id === S.sel)?.pts || []); if (!d) return;
+  const km = +g.dataset.km, x = v => 38 + Math.min(1, v / km) * 554;
+  g.innerHTML = d.runs.map(r => `<rect x="${x(r.a).toFixed(1)}" y="${g.dataset.y}" width="${Math.max(1, x(r.b) - x(r.a)).toFixed(1)}" height="5" fill="${DFCI.fill}" stroke="${DFCI.edge}" stroke-width=".8"/>`).join('');
+}
+
+// Portion en cours de choix, redessinée pendant le déplacement des curseurs : un contour jaune, pour garder visibles les couleurs de pente.
 function drawSegEdit() {
-  if (segLine) segLine.remove();
-  const ll = segRange().map(p => [p[0], p[1]]), end = (p, label) => L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8] });
-  segLine = L.layerGroup([L.polyline(ll, { color: '#fff', weight: 12, interactive: false }), L.polyline(ll, { color: '#ffb300', weight: 7, interactive: false }), end(ll[0], 'Début'), end(ll[ll.length - 1], 'Fin')]).addTo(trackLayer);
+  if (segLine) { segLine.remove(); segLine = null; }
+  if (!S.segEdit.hasA) return;
+  const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), ll = segRange().map(p => [p[0], p[1]]), stroke = (pts, color, weight, lineCap = 'round') => L.polyline(pts, { color, weight, lineCap, opacity: 1, interactive: false }), end = (p, label) => L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' });
+  const runs = (slopesOf(t)?.runs || [{ k: '', a: 0, b: Infinity }]).map(r => ({ k: r.k, a: Math.max(r.a, e.a), b: Math.min(r.b, e.b) })).filter(r => r.b > r.a)
+    .map(r => stroke(slice(t.pts, c, r.a, r.b).map(p => [p[0], p[1]]), SLOPES[r.k]?.color || TYPES[t.type].color, 6));
+  for (const way of Object.values(e.ext || {})) for (const r of way ? slopes(way, S.settings.flat).runs : []) runs.push(stroke(r.pts.map(p => [p[0], p[1]]), SLOPES[r.k].color, 6));
+  segLine = L.layerGroup([stroke(ll, '#14231f', 20), stroke(ll, '#ffb300', 17), stroke(ll, '#fff', 9), ...runs, end(ll[0], 'Début'), ...(pathKm(segRange()) > 0.01 ? [end(ll[ll.length - 1], 'Fin')] : [])]).addTo(trackLayer);
+  drawArrows();
+}
+
+// Sens de parcours du tracé choisi. Redessiné après chaque déplacement ou zoom, car les flèches sont réparties selon l'écran.
+function drawArrows() {
+  if (arrowLayer) { trackLayer.removeLayer(arrowLayer); arrowLayer = null; }
+  if (!arrowPts) return;
+  const z = map.getZoom(), b = map.getPixelBounds(), xy = arrowPts.map(p => { const q = map.project([p[0], p[1]], z); return [q.x, q.y]; });
+  const tri = ({ x, y, ux, uy }) => [[10, 0], [-7, 7], [-3, 0], [-7, -7]].map(([f, r]) => map.unproject([x + ux * f - uy * r, y + uy * f + ux * r], z));
+  arrowLayer = L.layerGroup(arrowsOn(xy, { x0: b.min.x, y0: b.min.y, x1: b.max.x, y1: b.max.y })
+    .map(a => L.polygon(tri(a), { color: '#fff', weight: 2, fillColor: '#14231f', fillOpacity: 1, interactive: false, smoothFactor: 0 }))).addTo(trackLayer);
+}
+// Départ et arrivée nommés sur le tracé choisi ; sous les points, car « Début » et « Fin » d'un segment s'écrivent au-dessus.
+function drawEnds(t) {
+  const end = (p, label, direction = 'bottom') => trackLayer.addLayer(L.circleMarker([p[0], p[1]], { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction, offset: direction === 'left' ? [-8, 0] : [0, 8], className: 'endtip' }));
+  if (t.stats.loop) return end(t.pts[0], 'Départ et arrivée');
+  end(t.pts[t.pts.length - 1], 'Arrivée', 'left'); end(t.pts[0], 'Départ');
 }
 
 function showPos() {
@@ -552,7 +705,7 @@ async function doSync(silent) {
       setNotes: async remote => { S.notes = mergeSegments(S.notes, remote); await db.setKV('notes', S.notes); },
       setHt: async (list, sha) => { S.ht = list; S.htSha = sha; await db.setKV('ht', { list, sha }); },
     });
-    S.tracks = await db.allTracks(); await lapNotes();
+    S.tracks = await db.allTracks();
     S.settings.lastSync = Date.now(); await saveSettings();
     S.syncMsg = `Synchronisé : ${r.down} reçue${r.down > 1 ? 's' : ''}, ${r.up} envoyée${r.up > 1 ? 's' : ''}, ${r.del} supprimée${r.del > 1 ? 's' : ''}.`;
     if (!silent || r.down || r.del || r.segs || r.notes || r.ht) render(!!r.down && !S.segEdit && !S.edit);
@@ -612,6 +765,15 @@ function cardHtml(t, extra = '') {
 const starHtml = t => `<button class="star" data-act="fav" data-id="${t.id}" aria-pressed="${!!t.fav}" aria-label="${t.fav ? 'Retirer des favoris' : 'Ajouter aux favoris'}" title="${t.fav ? 'Retirer des favoris' : 'Ajouter aux favoris'}">${t.fav ? '★' : '☆'}</button>`;
 const feelHtml = t => `<div class="feel" role="group" aria-label="Difficulté ressentie">${LEVELS.map((l, i) => `<button data-act="feel" data-id="${t.id}" data-v="${i}" aria-pressed="${t.diff === i}" style="--lc:${l.color}">${l.label}</button>`).join('')}</div>`;
 
+// Reprise de l'historique : filtre « Pas encore notées » actif, la fiche propose de passer à la sortie suivante de la liste.
+const rating = t => S.f.diff === 'none' && S.queue.includes(t.id);
+const queued = t => S.queue.slice(S.queue.indexOf(t.id) + 1).map(id => S.tracks.find(x => x.id === id)).filter(x => x && toRate(x));
+function nextHtml(t) {
+  const n = queued(t).length;
+  return n ? `<div class="askfoot"><button class="btn${t.diff != null ? ' primary' : ''}" data-act="ratenext">${t.diff != null ? 'Sortie suivante' : 'Passer à la suivante'} ›</button><span class="muted small">Encore ${n} à noter ensuite</span></div>`
+    : '<p class="muted small">C\'est la dernière sortie de cette liste.</p>';
+}
+
 // Question posée en haut de la liste après une sortie récente.
 function askHtml() {
   const list = askList(), t = list[0];
@@ -630,7 +792,7 @@ function viewList() {
   return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${rides().length}</span><button class="btn" data-act="segs">Segments</button>${S.ht.length ? '<button class="btn" data-act="ht">Home trainer</button>' : ''}<button class="btn primary" data-act="import">Importer</button></div>
   <button class="btn primary block only-mobile notebtn" data-act="note">Noter le sentier où je suis</button>
   ${notesHtml()}${askHtml()}
-  <div class="chips">${chip('', 'Toutes', 'var(--muted)')}${Object.entries(TYPES).map(([k, T]) => chip(k, T.label, T.color)).join('')}<button class="chip favchip" data-act="ffav" aria-pressed="${f.fav}">★ Favoris</button></div>
+  <div class="chips">${chip('', 'Toutes', 'var(--muted)')}${Object.entries(TYPES).map(([k, T]) => chip(k, T.label, T.color)).join('')}<button class="chip favchip" data-act="ffav" aria-pressed="${f.fav}">★ Favoris</button><button class="chip" data-act="frate" aria-pressed="${f.diff === 'none'}" style="--tc:var(--accent)">Pas encore notées (${fr(rides().filter(toRate).length)})</button></div>
   <div class="filters">
     ${sel('data-f="near" aria-label="Départ près de ma position"', f.near, [['', 'Départ : partout'], ...['5', '10', '20', '50'].map(k => [k, `À moins de ${k} km de moi`])], 'f-near')}
     ${sel('data-f="year" aria-label="Année"', f.year, [['', 'Toutes les années'], ...same(years)], 'f-year')}
@@ -641,11 +803,11 @@ function viewList() {
     ${sel('data-f="km" aria-label="Distance"', f.km, [['', 'Toutes distances'], ['0-20', 'Moins de 20 km'], ['20-35', '20 à 35 km'], ['35-50', '35 à 50 km'], ['50+', 'Plus de 50 km']], 'f-km')}
     ${sel('data-f="dp" aria-label="Dénivelé"', f.dp, [['', 'Tous dénivelés'], ['0-400', 'Moins de 400 m'], ['400-800', '400 à 800 m'], ['800-1200', '800 à 1 200 m'], ['1200+', 'Plus de 1 200 m']], 'f-dp')}
     ${sel('data-f="dur" aria-label="Durée"', f.dur, [['', 'Toutes durées'], ['0-1.5', 'Moins de 1 h 30'], ['1.5-2.5', '1 h 30 à 2 h 30'], ['2.5-4', '2 h 30 à 4 h'], ['4+', 'Plus de 4 h']], 'f-dur')}
-    ${sel('data-f="diff" aria-label="Difficulté"', f.diff, [['', 'Toutes difficultés'], ...LEVELS.map((l, i) => [i, l.label]), ['none', 'Ressenti à noter']], 'f-diff')}
+    ${sel('data-f="diff" aria-label="Difficulté"', f.diff, [['', 'Toutes difficultés'], ...LEVELS.map((l, i) => [i, l.label]), ['none', 'Pas encore notées']], 'f-diff')}
     ${sel('data-f="sort" aria-label="Tri"', f.sort, [['date', 'Tri : plus récentes'], ['km', 'Tri : distance'], ['dp', 'Tri : dénivelé'], ['name', 'Tri : nom'], ...(S.pos ? [['near', 'Tri : proximité']] : [])], 'f-sort')}
   </div>
   ${!rides().length ? `<div class="empty"><p><b>Aucune sortie pour l'instant.</b></p><p class="muted">Importez vos fichiers GPX exportés de Garmin Connect ou de Strava, ou reçus d'amis. Sur ordinateur, vous pouvez aussi les glisser sur cette page.</p><button class="btn primary" data-act="import">Importer des GPX</button></div>`
-    : !list.length ? `<div class="empty"><p class="muted">${f.fav && !rides().some(t => t.fav) ? 'Vous n\'avez pas encore de favori. Touchez l\'étoile ☆ d\'une sortie pour l\'ajouter.' : 'Aucune sortie ne correspond à ces filtres.'}</p><button class="btn" data-act="resetf">Effacer les filtres</button></div>`
+    : !list.length ? `<div class="empty"><p class="muted">${f.fav && !rides().some(t => t.fav) ? 'Vous n\'avez pas encore de favori. Touchez l\'étoile ☆ d\'une sortie pour l\'ajouter.' : f.diff === 'none' && !rides().some(toRate) ? 'Bravo, toutes vos sorties sont notées.' : 'Aucune sortie ne correspond à ces filtres.'}</p><button class="btn" data-act="resetf">Effacer les filtres</button></div>`
     : `<ul class="cards">${list.map(t => cardHtml(t)).join('')}</ul>`}`;
 }
 
@@ -675,7 +837,7 @@ function profileSvg(t) {
   for (let d = 0; d <= km; d += kmStep) ticks += `<text x="${x(d)}" y="${H - 6}" text-anchor="middle">${d}</text>`;
   return `<div class="profile" id="profile"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Profil altimétrique">
     ${[lo, mid, hi].map(e => `<line x1="${l}" x2="${W - r}" y1="${y(e)}" y2="${y(e)}" stroke="var(--line)"/><text x="${l - 5}" y="${y(e) + 4}" text-anchor="end">${Math.round(e)}</text>`).join('')}
-    ${runs}${ticks}<text x="${W - r}" y="11" text-anchor="end">altitude en m, distance en km</text>
+    ${runs}<g id="dfciband" data-km="${km}" data-y="${y(lo)}"></g>${ticks}<text x="${W - r}" y="11" text-anchor="end">altitude en m, distance en km</text>
     <g id="cursor" visibility="hidden"><line y1="${top}" y2="${H - bot}" stroke="var(--ink)"/><text class="tip" y="11"></text></g>
   </svg></div>`;
 }
@@ -699,9 +861,10 @@ function bindProfile(t) {
 }
 
 // Un avis pour chaque sens : en descendant, en montant. `attr` désigne le segment, `get` donne l'avis actuel d'un sens.
-const waysHtml = (pts, attr, get) => waysOf(pts).map((w, n) => `<div class="way"><span>${w.label}</span><div class="seg3" role="group" aria-label="${w.label}">${[['like', 'Privilégier'], ['', 'Sans avis'], ['avoid', 'Interdire']]
+const waysHtml = (pts, attr, get, why) => waysOf(pts).map((w, n) => `<div class="way"><span>${w.label}</span><div class="seg3" role="group" aria-label="${w.label}">${[['like', '★ Favori'], ['', 'Sans avis'], ['avoid', 'Interdire']]
   .map(([k, label]) => `<button data-act="segway" ${attr} data-n="${n}" data-v="${k}" aria-pressed="${get(w, n) === k}">${label}</button>`).join('')}</div></div>`).join('')
-  + (waysOf(pts).every((w, n) => get(w, n) === 'avoid') ? '' : `<button class="btn ban" data-act="segban" ${attr}>Interdire dans les deux sens</button>`);
+  + (waysOf(pts).every((w, n) => get(w, n) === 'avoid') ? '' : `<button class="btn ban" data-act="segban" ${attr}>Interdire dans les deux sens</button>`)
+  + (waysOf(pts).some((w, n) => get(w, n) === 'avoid') ? `<div class="way why"><span>Raison de l'interdiction (facultatif)</span><div class="quals" role="group" aria-label="Raison de l'interdiction">${REASONS.map(([k, label]) => `<button data-act="segwhy" ${attr} data-v="${k}" aria-pressed="${why === k}">${label}</button>`).join('')}</div></div>` : '');
 
 // Qualificatifs : difficulté, agrément, type de voie. q : segment enregistré, ou choix en cours.
 const QUAL_TITLES = { level: 'Difficulté', tags: 'Impression', way: 'Type de voie' };
@@ -710,14 +873,15 @@ const qualHtml = (q, attr) => Object.entries(QUALITIES).map(([key, list]) => `<d
 
 function segRow(s) {
   const attr = `data-id="${s.id}"`, open = S.segOpen === s.id;
-  const says = waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => { const k = markOf(s, w.back); return `<span class="tag mark" style="--mc:var(--${k})">${w.label} : ${MARKS[k].label.toLowerCase()}</span>`; });
+  const says = waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => { const k = markOf(s, w.back); return `<span class="tag mark" style="--mc:var(--${k})">${k === 'like' ? '★ ' : ''}${w.label} : ${MARKS[k].label.toLowerCase()}</span>`; });
   const both = markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' ? ['<span class="tag mark" style="--mc:var(--avoid)">Interdit</span>'] : says;
-  const quals = [s.level != null && LEVELS[s.level]?.label, ...QUALITIES.tags.filter(([v]) => s.tags?.includes(v)).map(([, l]) => l), wayLabel(s.way)].filter(Boolean).map(l => `<span class="tag">${l}</span>`);
+  const quals = [reasonLabel(whyOf(s)), s.level != null && LEVELS[s.level]?.label, ...QUALITIES.tags.filter(([v]) => s.tags?.includes(v)).map(([, l]) => l), wayLabel(s.way)].filter(Boolean).map(l => `<span class="tag">${l}</span>`);
   return `<li><div class="card" style="--tc:var(--${mainMark(s) || 'muted'})">
     <input class="title-input seg-name" type="text" data-sn="${s.id}" id="sn-${s.id}" value="${esc(s.name)}" aria-label="Nom du segment">
     <span class="sub">${TYPES[s.type].label} · ${fr(s.km, 1)} km · ${fr(climb(s.pts))} m D+ · ${fr(climb([...s.pts].reverse()))} m D−</span>
     ${both.length + quals.length ? `<span class="foot">${both.join('')}${quals.join('')}</span>` : ''}
-    ${open ? waysHtml(s.pts, attr, w => markOf(s, w.back)) + qualHtml(s, attr) : ''}
+    ${!says.length && !open ? '<span class="sub">Pour afficher l\'étoile, touchez « Modifier », puis « ★ Favori ».</span>' : ''}
+    ${open ? waysHtml(s.pts, attr, w => markOf(s, w.back), whyOf(s)) + qualHtml(s, attr) : ''}
     <span class="foot"><button class="btn" data-act="segopen" ${attr} aria-expanded="${open}">${open ? 'Terminé' : 'Modifier'}</button><button class="btn" data-act="segshow" ${attr}>Voir</button>${open ? `<button class="btn danger" data-act="segdel" ${attr}>Retirer</button>` : ''}</span></div></li>`;
 }
 
@@ -725,28 +889,41 @@ function viewSegments() {
   const all = segsOf().sort((a, b) => a.name.localeCompare(b.name, 'fr')), part = (k, title) => { const l = all.filter(s => mainMark(s) === k); return l.length ? `<h2>${title}</h2><ul class="cards">${l.map(segRow).join('')}</ul>` : ''; };
   return `<button class="back" data-act="segback">‹ Toutes les sorties</button>
   <div class="ph"><h1>Mes segments</h1></div>
-  <p class="muted small">Les boucles proposées dans « Idées » passent de préférence par les segments à privilégier, dans le sens choisi. Un segment interdit n'est jamais proposé dans le sens interdit.</p>
-  ${all.length ? part('like', 'À privilégier') + part('avoid', 'Interdits') + part('', 'Sans avis') : '<div class="empty"><p><b>Aucun segment pour l\'instant.</b></p><p class="muted">Ouvrez une sortie, puis touchez « Marquer un segment ».</p></div>'}`;
+  <p class="muted small">Les boucles proposées dans « Idées » passent de préférence par les segments favoris ★, dans le sens choisi. Un segment interdit n'est jamais proposé dans le sens interdit.</p>
+  ${all.length ? part('like', '★ Favoris') + part('avoid', 'Interdits') + part('', 'Sans avis') : '<div class="empty"><p><b>Aucun segment pour l\'instant.</b></p><p class="muted">Ouvrez une sortie, puis touchez « Marquer un segment ».</p></div>'}`;
 }
 
 function segInfo() {
   const e = S.segEdit, pts = segRange();
-  return `<b>${fr(e.b - e.a, 1)}</b> km · <b>${fr(climb(pts))}</b> m D+ · <b>${fr(climb([...pts].reverse()))}</b> m D− <span class="muted">(du km ${fr(e.a, 1)} au km ${fr(e.b, 1)})</span>`;
+  return `<b>${fr(pathKm(pts), 1)}</b> km · <b>${fr(climb(pts))}</b> m D+ · <b>${fr(climb([...pts].reverse()))}</b> m D− <span class="muted">(du km ${fr(e.a, 1)} au km ${fr(e.b, 1)}${e.ext?.a || e.ext?.b ? ' de la sortie' : ''})</span>`;
 }
 
 // Avis venus d'une note : ils suivent le sens de la portion tant qu'on n'y a pas touché.
 function segVotes() { const e = S.segEdit, n = e.note && !e.touched && S.notes.find(x => x.id === e.note); if (n?.q) e.v = votes(n.q, segRange()); return e; }
-const segEditWays = () => segVotes() && waysHtml(segRange(), '', (w, n) => S.segEdit.v[n]);
+const segEditWays = () => segVotes() && waysHtml(segRange(), '', (w, n) => S.segEdit.v[n], S.segEdit.why);
+
+// Chemins jamais pris, avant ou après la portion roulée.
+const SEG_ADD = { a: 'Commencer sur un autre chemin', b: 'Finir sur un autre chemin' };
+function segPaths() {
+  const e = S.segEdit, side = { a: 'avant le début', b: 'après la fin' };
+  const help = e.busy ? 'Calcul du chemin…' : e.msg || (e.add && (e.ext?.[e.add] ? 'Touchez plus loin pour prolonger ce chemin, ou « Terminé ».' : `Touchez sur la carte l'autre chemin, là où le segment doit ${e.add === 'a' ? 'commencer' : 'finir'}.`)) || (e.ext?.a && !e.hasB ? 'Touchez maintenant la fin du segment sur votre sortie. Ou enregistrez-le tel quel : il s\'arrête où le chemin rejoint la sortie.' : '');
+  return `<div class="box"><p class="small">Le segment peut aussi passer par un chemin que vous n'avez jamais pris, s'il touche la portion choisie.</p>
+    ${['a', 'b'].filter(k => e.ext?.[k]).map(k => `<p><b>${fr(pathKm(e.ext[k]), 1)} km</b> de chemin ajouté ${side[k]} <button class="link" data-act="segcut" data-k="${k}">Retirer</button></p>`).join('')}
+    ${e.joined && !e.busy ? `<p>${e.joined}</p>` : ''}
+    ${help ? `<p class="${e.msg && !e.busy ? 'edit-msg' : 'seg-step'}" role="status">${help}</p>` : ''}
+    <div class="row">${['a', 'b'].filter(k => k === 'a' || e.hasA).map(k => `<button class="btn${e.add === k ? ' primary' : ''}" data-act="segadd" data-k="${k}" aria-pressed="${e.add === k}"${e.busy ? ' disabled' : ''}>${e.add === k ? 'Terminé' : SEG_ADD[k]}</button>`).join('')}</div></div>`;
+}
 
 function viewSegEdit(t) {
   const e = S.segEdit, c = cumKm(t.pts), km = c[c.length - 1].toFixed(2);
   return `<button class="back" data-act="segcancel">‹ Annuler</button>
   <h1>Marquer un segment</h1>
-  <p class="seg-step" id="seg-step">Touchez sur la carte <b>${e.next === 'a' ? 'le début' : 'la fin'}</b> du segment.</p>
+  <p class="seg-step" id="seg-step">${e.add ? 'Touchez sur la carte <b>l\'autre chemin</b>.' : `Touchez sur la carte <b>${e.next === 'a' ? 'le début' : 'la fin'}</b> du segment.`}</p>
   ${profileSvg(t)}
   <div class="seg-range"><label for="se-a">Début</label><input type="range" id="se-a" data-se="a" min="0" max="${km}" step="0.02" value="${e.a}"></div>
   <div class="seg-range"><label for="se-b">Fin</label><input type="range" id="se-b" data-se="b" min="0" max="${km}" step="0.02" value="${e.b}"></div>
   <p class="nums" id="seg-info">${segInfo()}</p>
+  <div id="seg-paths">${segPaths()}</div>
   <div id="seg-ways">${segEditWays()}</div>
   <div id="seg-quals">${qualHtml(e.q, '')}</div>
   <div class="field"><label for="se-name">Nom (facultatif)</label><input type="text" id="se-name" data-se="name" value="${esc(e.name)}" placeholder="Ex. : descente du vallon"></div>
@@ -759,16 +936,19 @@ function segBand(t) {
   const c = cumKm(t.pts), km = c[c.length - 1], x = d => 38 + d / km * (600 - 38 - 8), e = S.segEdit;
   let r = svg.querySelector('#band');
   if (!r) { r = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); r.id = 'band'; r.setAttribute('y', 16); r.setAttribute('height', 112); r.setAttribute('fill', '#ffb300'); r.setAttribute('opacity', '.4'); svg.prepend(r); }
-  r.setAttribute('x', x(e.a)); r.setAttribute('width', Math.max(2, x(e.b) - x(e.a)));
+  r.setAttribute('visibility', e.hasA ? 'visible' : 'hidden'); r.setAttribute('x', x(e.a)); r.setAttribute('width', Math.max(2, x(e.b) - x(e.a)));
 }
 
 function viewDetail(t) {
   const st = t.stats, T = TYPES[t.type], p0 = t.pts[0], ll = `${p0[0]},${p0[1]}`;
   const sectors = [...new Set(S.tracks.map(x => x.sector))];
-  const plan = isPlan(t);
+  const plan = isPlan(t), queue = !plan && rating(t);
+  const feel = `<h2>${plan ? 'Difficulté' : 'Difficulté ressentie'}</h2>
+  <div class="box${queue ? ' ask' : ''}">${plan ? '' : feelHtml(t)}<p class="muted small">${plan ? '' : t.diff != null ? 'Touchez de nouveau votre choix pour l\'effacer. ' : ''}Difficulté calculée : ${LEVELS[calcLevel(t.type, st)].label.toLowerCase()}, d'après la distance, le dénivelé, votre rythme et vos sorties habituelles.</p>${queue ? nextHtml(t) : ''}</div>`;
   return `<button class="back" data-act="close">‹ ${S.tab === 'parcours' || (S.tab === 'carte' && plan) ? 'Mes parcours' : S.tab === 'sorties' || S.tab === 'carte' ? 'Toutes les sorties' : 'Retour'}</button>
   <div class="titlerow"><input class="title-input" type="text" id="d-name" data-d="name" value="${esc(t.name)}" aria-label="${plan ? 'Nom du parcours' : 'Nom de la sortie'}">${starHtml(t)}</div>
   <p class="muted small">${t.date ? frDate(t.date) + ' · ' : ''}${st.loop ? 'Boucle' : 'Aller simple (arrivée différente du départ)'}${!t.typeSure ? ' · type à confirmer' : ''}</p>
+  ${queue ? feel : ''}
   <div class="stats">
     <div><b>${fr(st.km, 1)} km</b><span>Distance</span></div>
     <div><b>${fr(st.dplus)} m</b><span>Dénivelé positif</span></div>
@@ -779,13 +959,13 @@ function viewDetail(t) {
   </div>
   ${profileSvg(t)}
   ${slopeLegend(t)}
+  <p class="dfci" data-dfci="track"></p>
   <h2>${plan ? 'Retravailler ce parcours' : 'Refaire cette sortie autrement'}</h2>
   <div class="box"><p class="muted small">${plan ? 'Changez une partie du tracé pour passer ailleurs. La distance, le dénivelé et la durée suivent.' : 'Changez une partie du tracé : le résultat devient un nouveau parcours, votre sortie reste intacte.'}</p>
     <button class="btn primary" data-act="edit">Modifier ${plan ? 'le tracé' : 'une copie du tracé'}</button></div>
-  <h2>${plan ? 'Difficulté' : 'Difficulté ressentie'}</h2>
-  <div class="box">${plan ? '' : feelHtml(t)}<p class="muted small">${plan ? '' : t.diff != null ? 'Touchez de nouveau votre choix pour l\'effacer. ' : ''}Difficulté calculée : ${LEVELS[calcLevel(t.type, st)].label.toLowerCase()}, d'après la distance, le dénivelé, votre rythme et vos sorties habituelles.</p></div>
+  ${queue ? '' : feel}
   <h2>Segments</h2>
-  ${marksOf(t).segs.length ? `<ul class="cards" style="margin-bottom:8px">${marksOf(t).segs.map(segRow).join('')}</ul>` : ''}
+  ${shownSegs(t).length ? `<ul class="cards" style="margin-bottom:8px">${shownSegs(t).map(segRow).join('')}</ul>` : ''}
   <button class="btn" data-act="segnew">Marquer un segment</button>
   <h2>Envoyer vers le GPS</h2>
   <div class="row"><button class="btn primary" data-act="share">Envoyer vers Garmin / partager</button><button class="btn" data-act="dl">Télécharger le .GPX</button></div>
@@ -894,6 +1074,10 @@ const DIR_MAX = 50;       // écart toléré, en degrés, entre la direction vou
 const offDir = (t, dir) => dir == null ? 0 : turn(heading(t.pts), dir);
 const dirScore = (t, dir) => offDir(t, dir) / 180;      // à qualité égale, la boucle la mieux orientée passe devant
 
+// Options de tracé demandées, ou null. Elles ont besoin du type de chaque voie : ni pour les autres pratiques, ni pour les boucles faites de vos seules traces.
+const canPrefer = type => type === 'vtt' && S.idea.net !== 'known';
+const prefsOf = type => { const i = S.idea; return canPrefer(type) && (i.up || i.down) ? { up: i.up, down: i.down, min: +i.upMin, flat: S.settings.flat } : null; };
+
 /**
  * Objectif d'une recherche de boucles : une durée ou une distance, et une direction facultative (dir, en degrés, ou null).
  * En durée, km n'est qu'une première distance à essayer : chaque boucle tracée est ensuite jugée sur sa durée estimée, dénivelé compris.
@@ -903,7 +1087,7 @@ function loopGoal(type, start) {
   const i = S.idea, hours = i.mode === 'dur' ? +i.dur : null, f = factor(type), climb = usualClimb(type, start);
   const est = st => estimate(type, st.km, st.dplus ?? st.km * climb, f);
   const km = hours ? hours * 3600 / (est({ km: 100, dplus: 100 * climb }) / 100) : +i.km;
-  return { hours, km, dir: i.dir === '' ? null : +i.dir, est, ratio: st => hours ? est(st) / 3600 / hours : st.km / km };
+  return { hours, km, dir: i.dir === '' ? null : +i.dir, prefs: prefsOf(type), est, ratio: st => hours ? est(st) / 3600 / hours : st.km / km };
 }
 const gapTag = (sec, hours) => { const gap = sec / 3600 - hours; return Math.abs(gap) < 0.1 ? 'pile dans le temps' : `${gap > 0 ? '+' : '−'} ${fmtDur(Math.abs(gap) * 3600)}`; };
 
@@ -1005,46 +1189,50 @@ async function outOfTown(cands) {
 const BROUTER = 'https://brouter.de/brouter';
 const BR_PROFILE = { vtt: { file: 'mtb' }, gravel: { file: 'gravel' }, rando: { file: 'hiking-mountain' }, route: { builtin: 'fastbike', opts: '&profile:allow_ferries=0&profile:consider_town=1' } };
 const brIds = {};
-async function brProfile(type, force) {
-  const p = BR_PROFILE[type];
+async function brProfile(type, force, prefs) {
+  const p = BR_PROFILE[type], id = type + (prefs ? JSON.stringify(prefs) : '');
   if (p.builtin) return p.builtin;
-  if (brIds[type] && !force) return brIds[type];
-  const text = await (await fetch(`profiles/${p.file}.brf`)).text();
+  if (brIds[id] && !force) return brIds[id];
+  let text = await (await fetch(`profiles/${p.file}.brf`)).text();
+  if (prefs) text = tuneProfile(text, prefs);
   const j = await (await fetch(BROUTER + '/profile', { method: 'POST', body: text })).json();
   if (j.error || !j.profileid) throw new Error('profil refusé : ' + j.error);       // sans « status » : on passe au calculateur de secours
-  return (brIds[type] = j.profileid);
+  return (brIds[id] = j.profileid);
 }
 // Les segments interdits deviennent des zones très « coûteuses » de 20 m de rayon : le calcul les contourne sans rester bloqué, et un tracé qui y passe quand même est écarté ensuite.
 // Nature d'une voie d'après ses étiquettes OpenStreetMap : goudron ou non, rue de village ou non.
 const SOFT = /surface=(unpaved|gravel|fine_gravel|ground|dirt|earth|grass|compacted|sand|pebblestone|mud|rock|wood)|tracktype=grade[2-5]/;
 const isPaved = t => !SOFT.test(t) && (/surface=(asphalt|paved|concrete|paving_stones|sett|cobblestone)/.test(t) || /highway=(residential|living_street|unclassified|tertiary|secondary|primary|trunk|service|pedestrian)/.test(t));
 const isStreet = t => /highway=(residential|living_street|pedestrian)/.test(t) && !SOFT.test(t);
-// block : tracés à quitter franchement, pour obtenir un vrai autre chemin.
-async function brRoute(type, pts, avoid, shun = [], block = []) {
+// block : tracés à quitter franchement, pour obtenir un vrai autre chemin. prefs : options de tracé (prefsOf).
+// hard : segments interdits que le calcul ne peut pas traverser du tout, quand le détour « coûteux » n'a pas suffi.
+async function brRoute(type, pts, avoid, shun = [], block = [], prefs = null, hard = []) {
   // Rues de village à contourner : zones « coûteuses » de 70 m de rayon, que le calcul évite s'il existe un autre chemin.
-  const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`).concat(shun.map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},70,40`), avoidPoints(block, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`)).join('|');
+  const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`).concat(shun.map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},70,40`), avoidPoints(block, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`), avoidPoints(hard, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20`)).join('|');
   const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson${BR_PROFILE[type].opts || ''}${nogos ? '&nogos=' + nogos : ''}`);
-  let r = await ask(await brProfile(type));
+  let r = await ask(await brProfile(type, false, prefs));
   if (!r.ok && !BR_PROFILE[type].builtin) {
     const txt = await r.clone().text();
-    if (/profile/i.test(txt)) r = await ask(await brProfile(type, true));   // profil expiré côté serveur : on le renvoie
+    if (/profile/i.test(txt)) r = await ask(await brProfile(type, true, prefs));   // profil expiré côté serveur : on le renvoie
   }
   for (const wait of [2000, 5000]) {                                         // serveur surchargé : un nouvel essai suffit en général
     if (r.ok || !/watchdog|retry later/.test(await r.clone().text())) break;
-    await new Promise(ok => setTimeout(ok, wait)); r = await ask(await brProfile(type));
+    await new Promise(ok => setTimeout(ok, wait)); r = await ask(await brProfile(type, false, prefs));
   }
   if (!r.ok) {
     // Point de passage tombé sur un chemin sans issue vers le reste du réseau : on s'en passe.
     const k = +(/target island detected for section (\d+)/.exec(await r.clone().text())?.[1] ?? NaN) + 1;
-    if (k > 0 && k < pts.length - 1 && pts.length > 4) return brRoute(type, pts.filter((_, n) => n !== k), avoid, shun, block);
+    if (k > 0 && k < pts.length - 1 && pts.length > 4) return brRoute(type, pts.filter((_, n) => n !== k), avoid, shun, block, prefs, hard);
     const e = new Error('brouter'); e.status = r.status; e.detail = (await r.text()).slice(0, 200); throw e;
   }
   const f = (await r.json()).features[0], [head, ...rows] = f.properties.messages || [[]], tags = head.indexOf('WayTags');
   // Chaque ligne du calculateur décrit la portion qui finit à ses coordonnées : on note sur chaque point s'il est en grande ville, sur du goudron, dans une rue.
   const lon = head.indexOf('Longitude'), lat = head.indexOf('Latitude'); let row = 0;
   return f.geometry.coordinates.map(c => {
-    const m = rows[row], t = m?.[tags] || '';
-    if (m && Math.abs(+m[lon] - c[0] * 1e6) < 1.5 && Math.abs(+m[lat] - c[1] * 1e6) < 1.5) row++;
+    // Une ligne peut manquer dans le tracé, près d'un point de passage : on regarde aussi les suivantes, sinon tout le reste garderait son type de voie.
+    let n = row; while (n < row + 6 && rows[n] && !(Math.abs(+rows[n][lon] - c[0] * 1e6) < 1.5 && Math.abs(+rows[n][lat] - c[1] * 1e6) < 1.5)) n++;
+    const hit = n < row + 6 && rows[n], t = (hit || rows[row])?.[tags] || '';
+    if (hit) row = n + 1;
     return [c[1], c[0], c[2], { town: /estimated_town_class=[1-6]/.test(t), road: isPaved(t), street: isStreet(t), kind: wayKind(t) }];
   });
 }
@@ -1068,7 +1256,7 @@ function wayKinds(coords, start) {
   return { town, road, streets, kinds };
 }
 /** Répartition d'une boucle par type de voie, du plus long au plus court ; vide si le calculateur ne la donne pas. */
-const kindsHtml = l => { const all = Object.values(l.kinds || {}).reduce((n, v) => n + v, 0); return all ? `<span class="sub">${QUALITIES.way.map(([k, label]) => [l.kinds[k] || 0, label]).filter(([v]) => v / all >= 0.01).sort((a, b) => b[0] - a[0]).map(([v, label]) => `${label} ${Math.round(v / all * 100)} %`).join(' · ')}</span>` : ''; };
+const kindsHtml = l => { const all = Object.values(l.kinds || {}).reduce((n, v) => n + v, 0); return all ? `<span class="sub">${QUALITIES.way.map(([k, label]) => [l.kinds[k] || 0, k === 'dfci' ? 'Piste' : label]).filter(([v]) => v / all >= 0.01).sort((a, b) => b[0] - a[0]).map(([v, label]) => `${label} ${Math.round(v / all * 100)} %`).join(' · ')}</span>` : ''; };
 
 // Type de voie d'un segment, demandé une fois à OpenStreetMap par le calculateur d'itinéraires ; proposé, jamais imposé.
 const wayAsked = new Set();
@@ -1083,6 +1271,19 @@ async function guessWay(s) {
     Object.assign(s, { way: kind, wayAuto: true, updatedAt: Date.now() }); await saveSegs();
     if (!S.segEdit && !S.edit && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) render();
   } catch (_) { /* hors ligne ou service occupé : le type de voie reste à indiquer à la main */ }
+}
+// Options de tracé : ce que la boucle en respecte (fit), et ce que donnerait la même à l'envers (back) ; vide sans option.
+const prefFit = (coords, prefs) => { const fit = prefs && fitOf(coords, prefs); return fit ? { prefs, fit, back: missOf(fitOf(coords, prefs, true), prefs) } : {}; };
+const dfciClimb = l => { const d = l.prefs?.up && dfciOf(l.pts); return d ? climbsOn(l.fit, d.runs) : null; };
+const prefMiss = l => l.fit ? missOf(l.fit, l.prefs, dfciClimb(l)) : 0;
+const pctOf = (v, all) => `${Math.round(Math.min(1, v / all) * 100)} %`;
+/** Options de tracé respectées, pour la fiche d'une boucle ; la part de DFCI s'ajoute quand la carte de l'IGN a répondu. */
+function prefHtml(l) {
+  if (!l.fit) return '';
+  const { up, track, down, single } = l.fit, d = dfciClimb(l), rows = [];
+  if (l.prefs.up) rows.push(up < 0.05 ? `Aucune montée de ${l.prefs.min} % ou plus` : `Montées de ${l.prefs.min} % ou plus : ${fr(up, 1)} km, ${pctOf(Math.max(track, d || 0), up)} sur piste${d == null ? '' : `, dont DFCI ${pctOf(d, up)}`}`);
+  if (l.prefs.down) rows.push(down < 0.05 ? 'Presque pas de descente' : `Descentes : ${fr(down, 1)} km, ${pctOf(single, down)} en single`);
+  return rows.join('<br>');
 }
 const townShare = l => (l.town || 0) / l.stats.km;
 const roadShare = l => (l.road || 0) / l.stats.km;      // part de goudron (0 si le calculateur de secours ne la donne pas)
@@ -1134,10 +1335,10 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
       way = mixed;
     }
     const trace = async (shun = []) => {
-      const pts = [start, ...way, start], raw = engine === 'valhalla' ? await withHeights(await routeThrough(type, pts, avoid)) : await brRoute(type, pts, avoid, shun);
+      const pts = [start, ...way, start], raw = engine === 'valhalla' ? await withHeights(await routeThrough(type, pts, avoid)) : await brRoute(type, pts, avoid, shun, [], goal.prefs);
       // Les antennes en aller-retour sont retirées, sauf celles qui suivent un segment apprécié ; la distance perdue est retrouvée en élargissant la boucle.
       const coords = trimSpurs(raw, part => liked.length > 0 && measure(part, liked).like >= 0.2);
-      return { type, knownParts, overlap: overlapOf(coords), ...(engine === 'valhalla' ? {} : wayKinds(coords, start)), ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
+      return { type, knownParts, overlap: overlapOf(coords), ...(engine === 'valhalla' ? {} : { ...wayKinds(coords, start), ...prefFit(coords, goal.prefs) }), ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
     };
     let loop;
     try { loop = await trace(); }
@@ -1153,14 +1354,20 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
       // Contournement impossible : la même boucle dans l'autre sens, sauf si elle suit un segment apprécié dans un sens précis.
       if (isBanned(loop) && !liked.length && hits.every(s => markOf(s, false) !== markOf(s, true))) { avoid = before; way = [...way].reverse(); await better(); }
     }
+    // Options de tracé : ce qui monte dans un sens descend dans l'autre. Si la boucle à l'envers les respecte mieux, on la calcule dans ce sens.
+    if (loop.back != null && !liked.length && loop.back < prefMiss(loop) + 0.2) {
+      const keep = way; way = [...way].reverse();
+      try { const other = await trace(); if (prefMiss(other) < prefMiss(loop) && marksOf(other).avoid <= marksOf(loop).avoid && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15) loop = other; else way = keep; }
+      catch (_) { way = keep; }
+    }
     // La boucle traverse un village par ses rues : second calcul en les contournant, gardé s'il y a nettement moins de goudron sans trop changer la longueur.
     if (type !== 'route' && loop.streets && loop.streets.length >= 3) {
       try {
         const other = await trace(loop.streets.slice(0, 40));
-        if (roadShare(other) < roadShare(loop) - 0.03 && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15 && marksOf(other).avoid <= marksOf(loop).avoid) loop = other;
+        if (roadShare(other) < roadShare(loop) - 0.03 && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15 && marksOf(other).avoid <= marksOf(loop).avoid && prefMiss(other) <= prefMiss(loop) + 0.1) loop = other;
       } catch (_) { /* la boucle d'origine reste valable */ }
     }
-    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + (isBanned(loop) ? 10 : 0) + townShare(loop) + loop.overlap * 0.8 + (type === 'route' ? 0 : roadShare(loop) * 0.6);
+    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + (isBanned(loop) ? 10 : 0) + townShare(loop) + loop.overlap * 0.8 + (type === 'route' ? 0 : roadShare(loop) * 0.6) + prefMiss(loop) * 0.4;
     if (miss < bestGap) { best = loop; bestGap = miss; }
     if (gap < (goal.hours ? 0.1 : 0.2) && !isBanned(loop)) break;
     radius *= Math.max(0.4, Math.min(2.5, 1 / ratio));
@@ -1224,7 +1431,7 @@ function distinct(loops) {
 }
 
 function presentLoops(loops, goal) {
-  for (const l of loops) { l.est = goal.est(l.stats); l.hours = goal.hours; l.dir = goal.dir == null ? null : heading(l.pts); }
+  for (const l of loops) { l.est = goal.est(l.stats); l.hours = goal.hours; l.dir = goal.dir == null ? null : heading(l.pts); l.wish = !!goal.prefs; }
   S.loops = loops; S.loopSel = 0; S.loopMsg = ''; progressEnd(); render(true);
 }
 
@@ -1352,7 +1559,9 @@ async function genLoops() {
       : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.' + (e.detail ? ' (Réponse du service : ' + String(e.detail).trim().slice(0, 160) + ')' : '')
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
   }
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + marksScore(l) + dirScore(l, goal.dir) + townShare(l) + l.overlap * 0.8 + (type === 'route' ? 0 : roadShare(l) * 0.6) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
+  // Les pistes DFCI départagent les boucles si la carte de l'IGN répond vite ; sinon, toutes les pistes se valent.
+  if (goal.prefs?.up) await Promise.race([Promise.all(ok.map(l => loadFor(l.pts))), new Promise(r => setTimeout(r, 6000))]).catch(() => {});
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + prefMiss(l) * 0.5 + marksScore(l) + dirScore(l, goal.dir) + townShare(l) + l.overlap * 0.8 + (type === 'route' ? 0 : roadShare(l) * 0.6) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
   presentLoops(distinct(towardDir(outside(ok.sort((a, b) => score(a) - score(b))), goal)).slice(0, 3), goal);
 }
 
@@ -1403,7 +1612,7 @@ function editTap(p) {
 async function findWay(newVia) {
   const e = S.edit, run = ++e.run, c = cumKm(e.pts), ends = [e.a, e.b].map(k => pointAt(e.pts, c, k).slice(0, 2)), way = [ends[0], ...e.via, ends[1]];
   const asSeg = pts => { const pc = cumKm(pts), km = pc[pc.length - 1], cut = Math.min(0.1, km / 4), mid = slice(pts, pc, cut, km - cut); return { pts: mid, km: km - 2 * cut }; };
-  const marked = segsOf(e.type).filter(s => markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' && Math.min(...s.pts.map(p => hav(ends[0], p))) / 1000 < 10);
+  const marked = bansNear(e.type, way);
   const block = [...(e.via.length ? [] : [slice(e.pts, c, e.a, e.b)]), ...e.tried].map(asSeg);
   const px = 40075016 * Math.cos(ends[0][0] * Math.PI / 180) / 2 ** (map.getZoom() + 8);      // mètres par pixel à l'écran
   e.busy = true; e.msg = ''; render();
@@ -1411,28 +1620,65 @@ async function findWay(newVia) {
     : err.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.'
     : e.via.length ? 'Aucun chemin trouvé par ce point. Essayez plus près d\'un sentier ou d\'une route.' : 'Aucun autre chemin trouvé. Touchez la carte à l\'endroit où vous voulez passer.';
   try {
-    let route;
-    try { route = await brRoute(e.type, way, marked, [], block); }
-    catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(e.type, way, [...block, ...marked])); }
-    // Un toucher un peu à côté du chemin crée une courte antenne : retirée, sauf si elle dépasse l'imprécision du doigt.
-    route = trimSpurs(route, part => cumKm(part).pop() * 1000 > 60 * px);
+    const ask = async (avoid, hard = []) => {
+      let route;
+      // Les deux bouts se touchent : il suffit de ne pas faire le détour.
+      if (!e.via.length && hav(...ends) < 40) route = [pointAt(e.pts, c, e.a), pointAt(e.pts, c, e.b)];
+      else try { route = await brRoute(e.type, way, avoid, [], block, null, hard); }
+      catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(e.type, way, [...block, ...avoid, ...hard])); }
+      // Un toucher un peu à côté du chemin crée une courte antenne : retirée, sauf si elle dépasse l'imprécision du doigt.
+      if (route.length > 2) route = trimSpurs(route, part => cumKm(part).pop() * 1000 > 60 * px);
+      const cand = splice(e, e.a, e.b, route);
+      return { route, cand, bans: newBans(e, cand) };
+    };
+    // Un chemin interdit n'est jamais proposé : on recalcule en barrant les segments interdits qu'il prend ; sinon, rien n'est proposé.
+    const far = r => Math.max(...e.via.map(p => Math.min(...r.map(q => hav(p, q)))), 0), hits = new Set();
+    let got = await ask(marked);
+    for (let n = 0; n < 2 && got.bans.length && e.run === run; n++) {
+      const before = hits.size; for (const s of got.bans) hits.add(s);
+      if (hits.size === before) break;
+      try { got = await ask(marked.filter(s => !hits.has(s)), [...hits]); }
+      catch (err) { if (!err.status || err.status === 429) throw err; break; }      // aucun passage sans lui : on garde le constat
+    }
+    // Point posé sur un sentier interdit : une fois celui-ci barré, le chemin ne peut plus y passer.
+    if (!got.bans.length && hits.size && far(got.route) > 60) got.bans = [...hits];
     if (e.run !== run) return;
-    const cand = splice(e, e.a, e.b, route), gap = Math.max(...e.via.map(p => Math.min(...route.map(q => hav(p, q)))), 0);
+    if (got.bans.length) {
+      e.busy = false; if (newVia) e.via.pop(); else e.cand = null;
+      e.msg = newVia ? `Par ce point, le chemin passe par ${banNames(got.bans)}, que vous avez interdit. Touchez un autre endroit.`
+        : `Le seul autre chemin trouvé passe par ${banNames(got.bans)}, que vous avez interdit : il n'est pas proposé. Touchez la carte là où vous voulez passer.`;
+      return render();
+    }
+    const { route, cand } = got, gap = far(route);
     if (e.tried.some(old => samePath({ old, part: cand.part }))) { e.busy = false; e.msg = 'Pas d\'autre proposition ici. Touchez la carte pour choisir par où passer.'; return render(); }
     e.cand = cand;
-    const bans = [...measure(cand.part, segsOf(e.type)).bad.keys()];
-    if (bans.length) e.msg = `Attention : ce chemin passe par ${bans.length > 1 ? 'des segments interdits' : `« ${bans[0].name} », un segment interdit`}.`;
-    else if (gap > 200) e.msg = 'Un de vos points n\'est pas sur un chemin qui passe : le tracé s\'en approche seulement. Zoomez pour viser plus juste.';
+    if (gap > 200) e.msg = 'Un de vos points n\'est pas sur un chemin qui passe : le tracé s\'en approche seulement. Zoomez pour viser plus juste.';
     else if (!e.via.length && samePath(cand)) { e.cand = null; e.msg = 'Aucun autre chemin trouvé ici. Touchez la carte à l\'endroit où vous voulez passer.'; }
   } catch (err) {
     if (e.run !== run) return;
-    e.msg = failed(err); if (newVia) e.via.pop();
+    const last = newVia && e.via.pop(), on = last && err.status && err.status !== 429 ? marked.filter(s => kmNear(s.pts, cumKm(s.pts), last).d < 40) : [];
+    e.msg = on.length ? `Ce point est sur ${banNames(on)}, que vous avez interdit. Touchez un autre endroit.` : failed(err);
   }
   e.busy = false; render();
+}
+// Segments interdits que le nouveau chemin emprunte, sans compter ceux déjà pris par le reste du tracé.
+function newBans(e, cand) {
+  const segs = segsOf(e.type), c = cumKm(e.pts), rest = [[0, cand.a], [cand.b, c[c.length - 1]]].filter(([a, b]) => b - a > 0.02).map(([a, b]) => measure(slice(e.pts, c, a, b), segs).bad);
+  return [...measure(cand.pts, segs).bad].filter(([s, km]) => km - rest.reduce((n, m) => n + (m.get(s) || 0), 0) > 0.05).map(([s]) => s);
+}
+// Passages interdits du tracé lui-même ; un aller-retour sur le même segment compte pour un seul.
+function ownBans(e) {
+  const out = [];
+  for (const r of measure(e.pts, segsOf(e.type)).bans.sort((a, b) => a.a - b.a)) {
+    const last = out[out.length - 1];
+    if (last && r.a - last.b < 0.3) { last.b = Math.max(last.b, r.b); last.segs.add(r.s); } else out.push({ a: r.a, b: r.b, segs: new Set([r.s]) });
+  }
+  return out;
 }
 // Le chemin proposé suit-il presque partout l'ancien ?
 function samePath(cand) {
   const oc = cumKm(cand.old), c = cumKm(cand.part), n = 20; let far = 0;
+  if (c[c.length - 1] < oc[oc.length - 1] * 0.7) return false;      // un détour en moins
   for (let k = 0; k <= n; k++) if (kmNear(cand.old, oc, pointAt(cand.part, c, c[c.length - 1] * k / n)).d > 25) far++;
   return far <= 1;
 }
@@ -1452,7 +1698,8 @@ async function saveEdit(asNew) {
 function drawEdit(fit) {
   const e = S.edit, c = cumKm(e.pts), ll = pts => pts.map(p => [p[0], p[1]]), add = l => trackLayer.addLayer(l), color = TYPES[e.type].color;
   const line = (pts, o) => add(L.polyline(ll(pts), { interactive: false, ...o }));
-  const dot = (p, label, fill, r = 8) => add(L.circleMarker([p[0], p[1]], { radius: r, color: '#fff', weight: 3, fillColor: fill, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8] }));
+  const dot = (p, label, fill, r = 8) => add(L.circleMarker([p[0], p[1]], { radius: r, color: '#fff', weight: 3, fillColor: fill, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' }));
+  drawDfci(e.cand || e);
   line(e.pts, { color, weight: 5, opacity: 0.9 });
   const part = e.b != null && slice(e.pts, c, e.a, e.b);
   if (part && !e.cand) { line(part, { color: '#fff', weight: 12 }); line(part, { color: '#ffb300', weight: 7 }); }
@@ -1460,12 +1707,16 @@ function drawEdit(fit) {
     line(e.cand.old, { color: '#fff', weight: 7 }); line(e.cand.old, { color: '#7a8a84', weight: 4, dashArray: '4 8' });
     line(e.cand.part, { color: '#fff', weight: 11 }); line(e.cand.part, { color: '#7b2cbf', weight: 6 });
   }
+  drawSigns(segsOf(e.type));
   if (e.a == null) dot(e.pts[0], 'Départ', color, 7);
   else dot(pointAt(e.pts, c, e.a), 'Début', '#14231f');
   if (e.b != null) dot(pointAt(e.pts, c, e.b), 'Fin', '#14231f');
   e.via.forEach((p, i) => dot(p, String(i + 1), '#7b2cbf', 7));
   if (fit) map.fitBounds(L.latLngBounds(ll(part || e.pts)), { padding: part ? [60, 60] : [30, 30], maxZoom: 16 });
 }
+
+const bansBox = e => e.a != null ? '' : ownBans(e).map((r, n) => `<div class="box"><p>Ce tracé passe par ${banNames([...r.segs].map(s => ({ name: esc(s.name) })))}, que vous avez interdit (km ${fr(r.a, 1)} à ${fr(r.b, 1)}).</p>
+    <button class="btn" data-act="editban" data-n="${n}">Chercher à le contourner</button></div>`).join('');
 
 function viewEdit() {
   const e = S.edit, c = cumKm(e.pts), max = c[c.length - 1].toFixed(2), k = e.cand, now = k ? k.stats : e.stats, len = pts => { const pc = cumKm(pts); return pc[pc.length - 1]; };
@@ -1482,6 +1733,8 @@ function viewEdit() {
   <p class="seg-step" role="status">${step}</p>
   ${e.msg ? `<p class="small edit-msg">${esc(e.msg)}</p>` : ''}
   <p class="nums" id="ed-nums">${nums(now)}</p>
+  <p class="dfci" data-dfci="edit"></p>
+  ${bansBox(e)}
   ${k ? `<p class="small muted">Partie changée : ${bit(k.old)} avant, ${bit(k.part)} maintenant.</p>
     <div class="row"><button class="btn primary" data-act="editkeep"${e.busy ? ' disabled' : ''}>Garder ce chemin</button><button class="btn" data-act="editother"${e.busy ? ' disabled' : ''}>Autre proposition</button></div>` : ''}
   ${e.b != null && !k ? `<div class="row"><button class="btn primary" data-act="editother"${e.busy ? ' disabled' : ''}>Chercher un autre chemin</button></div>${range('a', 'Début')}${range('b', 'Fin')}` : ''}
@@ -1503,6 +1756,11 @@ function loopsHtml() {
       <p><button class="btn block" data-act="pick">${i.start === 'pick' && S.pick ? 'Déplacer le départ sur la carte' : 'Choisir le départ sur la carte'}</button></p>` : ''}
     <div class="field"><label for="i-dir">Direction</label>${sel('data-i="dir"', i.dir, [['', 'Peu importe'], ...DIRS.map(d => [d[0], d[1]])], 'i-dir')}</div>
     ${i.dir === '' ? '' : `<p class="muted small">Depuis ${i.start === 'around' ? 'chaque départ' : 'le départ'}, la boucle va vers ${dirName(+i.dir)} puis revient.</p>`}
+    ${type !== 'vtt' ? '' : `<fieldset class="field prefs"><legend>Options de tracé, dans la mesure du possible</legend>
+      <label class="check"><input type="checkbox" data-i="up"${i.up ? ' checked' : ''}${canPrefer(type) ? '' : ' disabled'}> Privilégier les DFCI en montée</label>
+      ${i.up && canPrefer(type) ? `<label class="small prefs-min" for="i-upmin">Montées à partir de ${sel('data-i="upMin"', String(i.upMin), CLIMBS.map(v => [String(v), v + ' %']), 'i-upmin')} de pente</label>` : ''}
+      <label class="check"><input type="checkbox" data-i="down"${i.down ? ' checked' : ''}${canPrefer(type) ? '' : ' disabled'}> Privilégier les singles en descente</label>
+      ${canPrefer(type) ? '' : '<p class="muted small">Ces options demandent « Mélange » ou « Nouveaux sentiers » dans « Itinéraire ».</p>'}</fieldset>`}
     ${i.start === 'around' ? `<div class="grid2"><div class="field"><label for="i-around">Départ à moins de</label>${sel('data-i="around"', i.around, [['10', '10 km'], ['15', '15 km'], ['25', '25 km'], ['40', '40 km'], ['x', 'Autre distance…']], 'i-around')}</div>
       ${i.around === 'x' ? `<div class="field"><label for="i-aroundkm">Rayon (km)</label><input type="number" id="i-aroundkm" data-i="aroundKm" min="1" max="200" value="${esc(i.aroundKm)}"></div>` : ''}</div>
       <p class="muted small">L'application choisit jusqu'à trois points de départ dans ce rayon (départs de vos sorties, parkings au bord des sentiers) et trace une boucle depuis chacun. Vous vous y rendez ensuite avec le bouton « M'y rendre ».</p>` : ''}
@@ -1513,14 +1771,14 @@ function loopsHtml() {
   </div>
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
-      <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>${kindsHtml(l)}
+      <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>${kindsHtml(l)}${l.fit ? `<span class="sub" data-pref="${n}">${prefHtml(l)}</span>` : ''}
       <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % repris en sens inverse</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
-        ${n === S.loopSel ? slopeLegend(l) : ''}
+        <span class="dfci" data-dfci="loop" data-n="${n}"></span>${n === S.loopSel ? slopeLegend(l) : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn" data-act="editloop" data-n="${n}">Modifier</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
     <p class="muted small" style="margin-top:8px">Durées sans les pauses, estimées d'après la distance, le dénivelé et votre rythme habituel en ${TYPES[S.loops[0].type].label}.</p>
-    <p class="muted small">${S.loops[0].known ? 'Boucles assemblées à partir de vos propres traces : vérifiez les enchaînements sur la carte avant de partir.' : (S.loopNote ? S.loopNote + ' ' : '') + (S.loopEngine === 'valhalla' ? 'Le serveur de sentiers était injoignable : calcul de secours, plus routier. ' : '') + 'Tracés calculés automatiquement à partir d\'OpenStreetMap : vérifiez sur la carte avant de partir, certains chemins peuvent être privés ou impraticables.'}</p>` : ''}`;
+    <p class="muted small">${S.loops[0].known ? 'Boucles assemblées à partir de vos propres traces : vérifiez les enchaînements sur la carte avant de partir.' : (S.loopNote ? S.loopNote + ' ' : '') + (S.loopEngine === 'valhalla' ? 'Le serveur de sentiers était injoignable : calcul de secours, plus routier' + (S.loops[0].wish ? ' et sans vos options de tracé. ' : '. ') : '') + 'Tracés calculés automatiquement à partir d\'OpenStreetMap : vérifiez sur la carte avant de partir, certains chemins peuvent être privés ou impraticables.'}</p>` : ''}`;
 }
 
 const BIKE_FIELDS = [['brand', 'Marque'], ['model', 'Modèle'], ['year', 'Année'], ['frame', 'Taille du cadre'], ['wheels', 'Roues'], ['tyres', 'Pneus (modèle, section)'],
@@ -1672,7 +1930,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.29 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.45 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {
@@ -1687,10 +1945,10 @@ function render(fit) {
   const panel = $('#panel');
   panel.innerHTML = S.note ? viewNote() : S.picking ? viewPick() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.segList ? viewSegments() : viewList();
   if (fit) panel.scrollTop = 0;
-  setTimeout(() => { map.invalidateSize(); drawTracks(fit); if (t && !S.edit) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
+  setTimeout(() => { map.invalidateSize(); drawTracks(fit); fillDfci(); if (t && !S.edit) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
 }
 
-function openTrack(id) { S.sel = id; S.segEdit = null; render(true); }
+function openTrack(id) { S.queue = S.f.diff === 'none' ? visible().map(t => t.id) : []; S.sel = id; S.segEdit = null; render(true); }
 
 /* ---------- Événements ---------- */
 
@@ -1705,6 +1963,7 @@ const ACTIONS = {
   editcancel: () => { if (closeEdit()) render(true); },
   editother: () => { const e = S.edit; if (e.cand) e.tried.push(e.cand.part); return findWay(); },
   editkeep: () => { const e = S.edit, { pts, stats } = e.cand; e.undo.push({ pts: e.pts, stats: e.stats }); Object.assign(e, { pts, stats }); resetPart(e); render(); },
+  editban: el => { const e = S.edit, r = ownBans(e)[+el.dataset.n], c = cumKm(e.pts); e.a = Math.max(0, r.a - 0.06); e.b = Math.min(c[c.length - 1], r.b + 0.06); e.tried = []; render(true); return findWay(); },
   editunvia: () => { const e = S.edit; e.via.pop(); e.cand = null; e.tried = []; if (e.via.length) return findWay(); e.run++; e.busy = false; render(); },
   editreset: () => { resetPart(S.edit); render(); },
   editundo: () => { Object.assign(S.edit, S.edit.undo.pop()); render(); },
@@ -1712,6 +1971,9 @@ const ACTIONS = {
   editsavenew: () => saveEdit(true),
   ftype: el => { S.f.type = el.dataset.v; render(true); },
   ffav: () => { S.f.fav = !S.f.fav; render(true); },
+  frate: () => { S.f.diff = S.f.diff === 'none' ? '' : 'none'; render(true); },
+  // La file reste celle de l'ouverture : la sortie qu'on vient de noter n'est déjà plus dans la liste filtrée.
+  ratenext: () => { S.sel = queued(S.tracks.find(x => x.id === S.sel))[0]?.id ?? null; render(true); },
   fav: async el => { const t = S.tracks.find(x => x.id === el.dataset.id); t.fav = !t.fav; await saveTrack(t); toast(t.fav ? 'Ajoutée à vos favoris.' : 'Retirée de vos favoris.'); render(); },
   feel: async el => {
     const t = S.tracks.find(x => x.id === el.dataset.id), v = +el.dataset.v;
@@ -1739,7 +2001,7 @@ const ACTIONS = {
   htbike: () => { S.htOpen = false; S.tab = 'velos'; S.editBike = 'new'; S.newBikeType = 'ht'; render(true); },
   segs: async () => { S.segList = true; render(true); for (const s of segsOf()) await guessWay(s); },
   segback: () => { S.segList = false; render(true); },
-  segnew: () => { const c = cumKm(S.tracks.find(t => t.id === S.sel).pts); S.segEdit = { a: 0, b: c[c.length - 1], next: 'a', name: '', v: ['', ''], q: { level: null, tags: [], way: '' } }; render(true); },
+  segnew: () => { S.segEdit = { a: 0, b: 0, hasA: false, hasB: false, next: 'a', name: '', v: ['', ''], q: { level: null, tags: [], way: '' } }; render(true); },
   segcancel: () => { S.segEdit = null; render(true); },
   // Avis d'un sens : sur un segment enregistré, ou sur celui en cours de choix (sans id).
   segway: async el => {
@@ -1749,10 +2011,17 @@ const ACTIONS = {
     next[waysOf(s.pts)[n].back ? 'back' : 'fwd'] = v;
     Object.assign(s, next, { updatedAt: Date.now() }); s.mark = mainMark(s); await saveSegs(); render();
   },
+  segadd: el => { const e = S.segEdit, k = el.dataset.k; e.add = e.add === k ? null : k; e.msg = e.joined = ''; render(); },
+  segcut: el => { const e = S.segEdit; const k = el.dataset.k; delete e.ext[k]; if (e.was?.[k] != null) e[k] = k === 'a' ? Math.min(e.was.a, e.b) : Math.max(e.was.b, e.a); if (e.b - e.a < 0.01) { e.hasB = false; e.next = e.ext.b ? 'a' : 'b'; } e.msg = e.joined = ''; render(); },
   segban: async el => {
     if (!el.dataset.id) { S.segEdit.touched = true; S.segEdit.v = ['avoid', 'avoid']; $('#seg-ways').innerHTML = segEditWays(); return; }
     const s = S.segs.find(x => x.id === el.dataset.id);
     Object.assign(s, { fwd: 'avoid', back: 'avoid', mark: 'avoid', updatedAt: Date.now() }); await saveSegs(); render();
+  },
+  segwhy: async el => {
+    const { id, v } = el.dataset;
+    if (!id) { S.segEdit.why = S.segEdit.why === v ? '' : v; $('#seg-ways').innerHTML = segEditWays(); return; }
+    const s = S.segs.find(x => x.id === id); s.why = whyOf(s) === v ? '' : v; s.updatedAt = Date.now(); await saveSegs(); render();
   },
   segqual: async el => {
     const { id, k } = el.dataset, v = k === 'level' ? +el.dataset.v : el.dataset.v;
@@ -1762,10 +2031,13 @@ const ACTIONS = {
   segopen: el => { S.segOpen = S.segOpen === el.dataset.id ? null : el.dataset.id; render(); },
   segsave: async () => {
     const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), pts = segRange(), now = Date.now();
-    if (e.b - e.a < 0.05) return toast('Ce segment est trop court : écartez le début et la fin.');
+    if (e.busy) return toast('Calcul en cours, un instant…');
+    if (!e.hasA) return toast('Touchez d\'abord sur la carte le début du segment.');
+    if (!e.hasB && !e.ext?.a) return toast('Touchez sur la carte la fin du segment.');
+    if (pathKm(pts) < 0.05) return toast('Ce segment est trop court : écartez le début et la fin.');
     if (!e.v[0] && !e.v[1] && e.q.level == null && !e.q.tags.length && !e.q.way) return toast('Donnez un avis ou un qualificatif.');
     const dir = {}; waysOf(pts).forEach((w, n) => { dir[w.back ? 'back' : 'fwd'] = e.v[n]; });
-    const s = { id: uid(), name: e.name.trim() || `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, ...dir, mark: mainMark(dir), ...e.q, type: t.type, trackId: t.id, pts, km: +(e.b - e.a).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
+    const s = { id: uid(), name: e.name.trim() || (e.b - e.a < 0.05 ? `${t.name}, autre chemin au km ${fr(e.a, 1)}` : `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`), ...dir, mark: mainMark(dir), ...(isForbidden(dir) ? { why: e.why || '' } : {}), ...e.q, type: t.type, trackId: t.id, pts, km: +pathKm(pts).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
     S.segs.push(s); S.segEdit = null; if (e.note) { endNote(e.note); await saveNotes(); } await saveSegs(); guessWay(s); toast('Segment enregistré.'); render(true);
   },
   segshow: el => {
@@ -1794,19 +2066,21 @@ const ACTIONS = {
   },
   noteplace: el => {
     const n = S.notes.find(x => x.id === el.dataset.id), t = S.tracks.find(x => x.id === el.dataset.t), { a, b } = spanAt(t.pts, kmNear(t.pts, cumKm(t.pts), n.pos).km);
-    S.sel = t.id; S.segEdit = { a, b, next: 'a', name: '', v: ['', ''], q: { level: n.q.level ?? null, tags: [...(n.q.tags || [])], way: n.q.way || '' }, note: n.id };
+    S.sel = t.id; S.segEdit = { a, b, hasA: true, hasB: true, next: 'a', name: '', v: ['', ''], q: { level: n.q.level ?? null, tags: [...(n.q.tags || [])], way: n.q.way || '' }, why: reasonIn(n.text), note: n.id };
     render(true); setTimeout(() => map.fitBounds(L.latLngBounds(segRange().map(p => [p[0], p[1]])), { padding: [40, 40], maxZoom: 17 }), 50);
   },
   noteseg: async el => {
     const n = S.notes.find(x => x.id === el.dataset.id), s = S.segs.find(x => x.id === el.dataset.s), v = votes(n.q, s.pts), dir = { fwd: markOf(s, false), back: markOf(s, true) };
     waysOf(s.pts).forEach((w, i) => { if (v[i]) dir[w.back ? 'back' : 'fwd'] = v[i]; });
     Object.assign(s, dir, { updatedAt: Date.now() }); s.mark = mainMark(s);
+    if (isForbidden(s) && reasonIn(n.text)) s.why = reasonIn(n.text);
     if (n.q.level != null) s.level = n.q.level;
     if (n.q.tags?.length) s.tags = [...new Set([...(s.tags || []), ...n.q.tags])];
     if (n.q.way) { s.way = n.q.way; s.wayAuto = false; }
     endNote(n.id); await saveSegs(); await saveNotes(); toast(`Segment « ${s.name} » complété.`); render();
   },
-  noteshow: el => { const n = S.notes.find(x => x.id === el.dataset.id); S.tab = 'carte'; S.mapOf = 'sorties'; S.loopMap = false; render(); setTimeout(() => { map.setView(n.pos, 16); L.popup().setLatLng(n.pos).setContent(esc(noteWords(n.q) || n.text || 'Repère du Garmin')).openOn(map); }, 50); },
+  bare: () => { S.settings.bare = !bare(); S.bareOnce = false; saveSettings(); drawTracks(); },
+  noteshow: el => { const n = S.notes.find(x => x.id === el.dataset.id); S.bareOnce = true; S.tab = 'carte'; S.mapOf = 'sorties'; S.loopMap = false; render(); setTimeout(() => { map.setView(n.pos, 16); L.popup().setLatLng(n.pos).setContent(esc(noteWords(n.q) || n.text)).openOn(map); }, 50); },
   notedel: async el => { if (!confirm('Effacer cette note ?')) return; endNote(el.dataset.id); await saveNotes(); render(); },
   idea: findIdeas,
   loops: () => { S.loopFavs = favsForLoops(); return genLoops(); },
@@ -1873,7 +2147,7 @@ document.addEventListener('click', e => {
     // Carte ouverte depuis Idées : on y retrouve les boucles proposées. Depuis une autre rubrique : toutes les sorties.
     if (S.edit && !closeEdit()) return;
     if (S.tab !== 'carte') { S.loopMap = S.tab === 'idees'; S.mapOf = S.tab; }
-    S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; S.segList = S.htOpen = false; return render(true);
+    S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; S.segList = S.htOpen = S.bareOnce = false; map.closePopup(); return render(true);
   }
   const el = e.target.closest('[data-act]');
   if (el && ACTIONS[el.dataset.act]) ACTIONS[el.dataset.act](el);
@@ -1883,8 +2157,9 @@ document.addEventListener('click', e => {
 document.addEventListener('input', ev => {
   const k = ev.target.dataset.se, e = S.segEdit; if (!k || !e) return;
   if (k === 'name') { e.name = ev.target.value; return; }
-  e[k] = +ev.target.value;
-  if (e.b < e.a) { const o = k === 'a' ? 'b' : 'a'; e[o] = e[k]; $('#se-' + o).value = e[k]; }
+  e[k] = +ev.target.value; e.hasA = true; e.from = null; if (k === 'b') e.hasB = true; let cut = e.ext?.[k] ? [k] : [];
+  if (e.b < e.a) { const o = k === 'a' ? 'b' : 'a'; e[o] = e[k]; $('#se-' + o).value = e[k]; cut = ['a', 'b']; }
+  if (cut.some(x => e.ext?.[x])) { for (const x of cut) delete e.ext[x]; e.joined = ''; $('#seg-paths').innerHTML = segPaths(); toast('Le chemin ajouté est retiré, car la portion a changé.'); }
   $('#seg-info').innerHTML = segInfo(); $('#seg-ways').innerHTML = segEditWays(); segBand(S.tracks.find(t => t.id === S.sel)); drawSegEdit();
 });
 
@@ -1910,7 +2185,7 @@ document.addEventListener('change', async e => {
   if (d.hty != null) { S.htYear = el.value; S.htMax = 20; return render(); }
   if (d.f) { setFilter(d.f, el.value); render(true); if (d.f === 'near' && el.value) locate(true); return; }
   if (d.i === 'start' && el.value === 'pick' && isPhone()) return openPick();
-  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir') render(); return; }
+  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir' || d.i === 'up') render(); return; }
   if (d.flat != null) { S.settings.flat = +el.value; await saveSettings(); return render(); }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }

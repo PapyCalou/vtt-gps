@@ -6,10 +6,11 @@ Application web personnelle pour gérer des traces GPS de VTT, gravel, route et 
 - Carte de toutes les sorties, fiche détaillée avec profil altimétrique
 - Filtres par type, année, mois, pays, région, secteur, distance, dénivelé, durée et difficulté
 - Parcours mémorisés pour plus tard (GPX importés, boucles créées), séparés des sorties faites, et modifiables portion par portion
-- Segments à privilégier ou interdits, en montant ou en descendant, qualifiés (difficulté, agrément, type de voie) et pris en compte dans les boucles proposées
+- Segments favoris ou interdits, prolongés au besoin par un chemin jamais pris, en montant ou en descendant, qualifiés (difficulté, agrément, type de voie), signalés par une étoile ou par un panneau avec la raison de l'interdiction, et pris en compte dans les boucles proposées
 - « Noter ici » : avis donné sur place, dicté ou aux boutons, même sans réseau, puis placé sur la sortie ; notes dictées à Siri importées depuis un fichier texte
 - Boucles proposées selon le temps ou la distance, le point de départ (position actuelle ou point choisi sur la carte) et la direction voulue (nord, sud, est…), sans bateau et en évitant la mer, les grandes villes et les allers-retours inutiles
 - Export GPX et partage vers Garmin Connect (Edge, Epix) ou OsmAnd
+- Pistes DFCI repérées en jaune sur les sorties, les parcours et les boucles proposées (BD TOPO de l'IGN, js/dfci.js)
 - Fiches vélo, vélo par défaut par pratique, carnet d'entretien
 - Synchronisation facultative entre appareils via un dépôt GitHub privé
 

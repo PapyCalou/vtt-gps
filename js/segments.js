@@ -2,12 +2,13 @@
 // { id, name, fwd, back, mark, type, trackId, pts: [[lat, lon, ele]], km, dplus, createdAt, updatedAt } ; un segment retiré devient { id, d: 1, updatedAt }.
 // fwd : avis dans le sens de la sortie, back : en sens inverse ; « like » (à privilégier), « avoid » (interdit : jamais proposé) ou '' (sans avis).
 // Qualificatifs facultatifs (voir QUALITIES) : level (nombre), tags (liste), way (type de voie) ; wayAuto : type de voie déduit d'OpenStreetMap, à confirmer.
+// why : raison d'une interdiction (voir REASONS), ou ''.
 // mark résume les deux. Les segments de la version 3.10 n'ont que lui : apprécié valait dans le sens roulé, mis à part dans les deux.
 
 import { hav, cumKm } from './geo.js';
 
 export const MARKS = {
-  like:  { label: 'À privilégier',color: '#0b9e4f' },
+  like:  { label: 'Favori',        color: '#0b9e4f' },
   avoid: { label: 'Interdit',      color: '#2b2b2b' },
 };
 
@@ -17,6 +18,16 @@ export const QUALITIES = {
   tags:  [['agreable', 'Agréable'], ['vue', 'Joli point de vue']],
   way:   [['single', 'Single'], ['dfci', 'DFCI / piste'], ['petite', 'Petite route'], ['dep', 'Départementale'], ['nat', 'Nationale']],
 };
+
+/** Raisons d'une interdiction. */
+export const REASONS = [['prive', 'Propriété privée'], ['impraticable', 'Impraticable']];
+export const reasonLabel = k => REASONS.find(r => r[0] === k)?.[1] || '';
+
+/** Raison lue dans un texte : nom donné au segment, note dictée. */
+export function reasonIn(text) {
+  const s = (text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return /\b(propriete|chemin|terrain|domaine|voie)s? privee?s?\b/.test(s) ? 'prive' : /\b(impraticable|non praticable|infaisable)s?\b/.test(s) ? 'impraticable' : '';
+}
 
 /** Ajoute ou retire un qualificatif ; level et way n'ont qu'une valeur, tags en accepte plusieurs. */
 export function toggleQuality(q, key, value) {
@@ -46,6 +57,17 @@ export const markOf = (s, back) => (s.fwd === undefined ? (s.mark === 'like' && 
 /** Avis résumé : apprécié dès qu'un sens l'est. */
 export const mainMark = s => { const m = [markOf(s, false), markOf(s, true)]; return m.includes('like') ? 'like' : m.includes('avoid') ? 'avoid' : ''; };
 
+export const isForbidden = s => markOf(s, false) === 'avoid' || markOf(s, true) === 'avoid';
+
+/** Raison de l'interdiction. Les segments interdits avant la version 3.33 n'en ont pas : leur nom la donne parfois. */
+export const whyOf = s => (!isForbidden(s) ? '' : s.why ?? reasonIn(s.name));
+
+/** Place du panneau (avoid) ou de l'étoile (like) : au milieu si les deux sens ont cet avis, sinon à l'entrée du sens concerné. */
+export function signAt(s, mark) {
+  const c = cumKm(s.pts), f = markOf(s, false) === mark, b = markOf(s, true) === mark;
+  return pointAt(s.pts, c, f && b ? c[c.length - 1] / 2 : f ? 0 : c[c.length - 1]);
+}
+
 /** Les deux sens d'un tracé, la descente d'abord ; sur un tracé presque plat, on parle du sens de la sortie. */
 export function waysOf(pts) {
   const c = cumKm(pts), rise = pts[pts.length - 1][2] - pts[0][2];
@@ -71,6 +93,44 @@ export function slice(pts, c, a, b) {
   for (let i = 0; i < pts.length; i++) if (c[i] > a && c[i] < b) out.push(pts[i]);
   out.push(pointAt(pts, c, b));
   return out;
+}
+
+/** Tous les passages d'une trace près d'un point : [{ km, d }]. Un aller-retour passe deux fois au même endroit. */
+export function passes(pts, c, p) {
+  const kx = kxAt(p[0]), cand = [], out = [];
+  for (let i = 1; i < pts.length; i++) {
+    const ax = (pts[i - 1][1] - p[1]) * kx, ay = (pts[i - 1][0] - p[0]) * KY, dx = (pts[i][1] - pts[i - 1][1]) * kx, dy = (pts[i][0] - pts[i - 1][0]) * KY;
+    const f = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+    cand.push({ d: Math.hypot(ax + f * dx, ay + f * dy), km: c[i - 1] + f * (c[i] - c[i - 1]) });
+  }
+  const best = Math.min(...cand.map(x => x.d)); let last = -1;
+  for (const x of cand.filter(x => x.d < best + 20)) {
+    const g = out[out.length - 1];
+    if (g && x.km - last <= 0.1) { if (x.d < g.d) Object.assign(g, x); } else out.push({ ...x });
+    last = x.km;
+  }
+  return out;
+}
+
+/** Portion voulue entre deux points touchés : le couple de passages le plus court ; un passage plus éloigné du doigt compte un peu moins. */
+export function closest(from, to) {
+  const near = l => Math.min(...l.map(x => x.d)), df = near(from), dt = near(to); let best = null;
+  for (const x of from) for (const y of to) { const v = Math.abs(x.km - y.km) * 1000 + 20 * (x.d - df + y.d - dt); if (!best || v < best.v) best = { v, a: x.km, b: y.km }; }
+  return best;
+}
+
+/**
+ * Raccorde un chemin jamais pris (route, du point touché vers la sortie) à la portion de a à b (km) d'une sortie.
+ * Il s'arrête dès qu'il touche la portion, et ses altitudes sont recalées sur celles de la sortie.
+ * Renvoie { km, pts } : lieu du raccord sur la sortie et chemin, raccord compris ; pts est vide si le point touché est déjà sur la portion.
+ */
+export function joinPath(track, c, a, b, route) {
+  const part = slice(track, c, a, b), pc = cumKm(part);
+  let n = route.length - 1, at = null;
+  for (let i = 0; i < route.length; i++) { const k = kmNear(part, pc, route[i]); if (k.d < 12) { n = i; at = k; break; } }
+  at ||= kmNear(part, pc, route[n]);
+  const end = pointAt(part, pc, at.km), way = route.slice(0, n), known = way.every(p => p[2] != null) && route[n][2] != null;
+  return { km: a + at.km, pts: way.length ? [...way.map(p => [+p[0].toFixed(6), +p[1].toFixed(6), +(known ? p[2] + end[2] - route[n][2] : end[2]).toFixed(1)]), end] : [] };
 }
 
 export function climb(pts) {
@@ -99,7 +159,7 @@ export function kmNear(pts, c, p, after = 0) {
 }
 
 /** Points régulièrement espacés de `step` mètres : [lat, lon, direction x, direction y, longueur représentée]. */
-function resample(pts, step) {
+export function resample(pts, step) {
   const out = [];
   for (let i = 1; i < pts.length; i++) {
     const p = pts[i - 1], q = pts[i], d = hav(p, q); if (!d) continue;
@@ -140,15 +200,19 @@ const BAN_RUN = 120, BAN_NEAR = 16;
 
 /**
  * Ce qu'un tracé emprunte comme segments marqués : kilomètres à privilégier (like), kilomètres interdits dans ce sens (avoid ; `bad` les
- * détaille par segment), segments parcourus au moins à moitié quel que soit le sens (segs), et portions à surligner (parts).
+ * détaille par segment), segments parcourus au moins à moitié quel que soit le sens (segs), portions à surligner (parts)
+ * et passages interdits le long du tracé (bans : { s, a, b }, en km).
  */
 export function measure(pts, segs) {
-  const cells = indexSegments(segs), m = { like: 0, avoid: 0, segs: [], parts: [], bad: new Map() }, per = new Map();
+  const cells = indexSegments(segs), m = { like: 0, avoid: 0, segs: [], parts: [], bans: [], bad: new Map() }, per = new Map();
   if (!cells.size) return m;
-  const steps = resample(pts, 20), marks = steps.map(() => ''), runs = new Map();
+  const steps = resample(pts, 20), ends = []; steps.reduce((n, r, i) => ends[i] = n + r[4] / 1000, 0);
+  const marks = steps.map(() => ''), runs = new Map();
   const close = (s, run) => {
     if (run.len < Math.min(BAN_RUN, s.km * 600) || run.d / run.at.length > BAN_NEAR) return;
     for (const i of run.at) marks[i] = 'avoid';
+    const i = run.at[0];
+    m.bans.push({ s, a: ends[i] - steps[i][4] / 1000, b: ends[run.at[run.at.length - 1]] });
     m.bad.set(s, (m.bad.get(s) || 0) + run.len / 1000);
   };
   steps.forEach((r, i) => {

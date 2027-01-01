@@ -69,6 +69,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 430px 1fr; 
   body.editing #panel h1 { display: none; }
   body.editing #panel .back { padding: 0; }
   #locate { top: max(12px, env(safe-area-inset-top)); }
+  #bare { top: calc(max(12px, env(safe-area-inset-top)) + 54px); }
   .leaflet-top { top: env(safe-area-inset-top); }
 }
 
@@ -135,6 +136,7 @@ label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); 
 #drop { position: fixed; inset: 0; z-index: 3000; background: #0f4c41e6; color: #fff; font-size: 24px; font-weight: 700; display: none; place-items: center; }
 body.dragging #drop { display: grid; }
 .leaflet-container { font: inherit; }
+.leaflet-tooltip.endtip { padding: 1px 6px; font-weight: 600; font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
 
 .btn:disabled { opacity: .6; cursor: default; }
@@ -209,10 +211,13 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
 .quals { display: flex; flex-wrap: wrap; gap: 6px; }
 .quals button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; min-height: 36px; padding: 4px 12px; font-size: 13px; font-weight: 600; }
 .quals button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.sign svg { display: block; width: 26px; height: 26px; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .4)); }
 .btn.ban { justify-self: start; margin: 4px 0; color: var(--danger); }
 #seg-quals { margin-bottom: 10px; }
 
 /* Noter ici */
+#bare { position: absolute; left: 12px; top: 66px; z-index: 500; min-height: 44px; box-shadow: 0 2px 8px #0003; }
+#bare[hidden] { display: none; }
 #notehere { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 500; padding: 14px 26px; font-size: 17px; border-radius: 999px; box-shadow: 0 2px 10px #0005; }
 .notebtn { margin-bottom: 12px; }
 .note { border-top: 1px solid var(--line); padding: 10px 0 4px; }
@@ -225,7 +230,7 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
 #note-text { font-size: 18px; }
 body.noting .seg3 button { min-height: 48px; }
 body.noting #panel .btn.block { padding: 16px; margin-top: 8px; font-size: 17px; }
-@media (min-width: 900px) { #notehere { display: none; } }
+@media (min-width: 900px) { #notehere, .notebtn { display: none; } }
 @media (max-width: 899px) {
   body.noting #tabs, body.noting #mapwrap { display: none !important; }
   body.noting #panel { display: block !important; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
@@ -239,3 +244,15 @@ body.noting #panel .btn.block { padding: 16px; margin-top: 8px; font-size: 17px;
 .slopes label { display: flex; align-items: center; gap: 6px; }
 .slopes select { width: auto; }
 .slopes p { margin: 0; width: 100%; }
+
+/* Pistes DFCI */
+.dfci { width: 100%; font-size: 13px; margin: 6px 0 0; }
+.dfci i { display: inline-block; width: 16px; height: 8px; margin-right: 6px; background: #ffd60a; border: 1px solid #4a3b00; }
+.leaflet-control-layers-overlays label { font-weight: 600; }
+
+/* Options de tracé d'une boucle */
+.prefs { border: 0; padding: 0; margin-inline: 0; min-width: 0; }
+.prefs legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.prefs .check { min-height: 36px; }
+.prefs-min { display: flex; align-items: center; gap: 8px; margin: 0 0 6px 26px; }
+.prefs-min select { width: auto; }
