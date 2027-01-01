@@ -95,6 +95,30 @@ export function slice(pts, c, a, b) {
   return out;
 }
 
+/** Tous les passages d'une trace près d'un point : [{ km, d }]. Un aller-retour passe deux fois au même endroit. */
+export function passes(pts, c, p) {
+  const kx = kxAt(p[0]), cand = [], out = [];
+  for (let i = 1; i < pts.length; i++) {
+    const ax = (pts[i - 1][1] - p[1]) * kx, ay = (pts[i - 1][0] - p[0]) * KY, dx = (pts[i][1] - pts[i - 1][1]) * kx, dy = (pts[i][0] - pts[i - 1][0]) * KY;
+    const f = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+    cand.push({ d: Math.hypot(ax + f * dx, ay + f * dy), km: c[i - 1] + f * (c[i] - c[i - 1]) });
+  }
+  const best = Math.min(...cand.map(x => x.d)); let last = -1;
+  for (const x of cand.filter(x => x.d < best + 20)) {
+    const g = out[out.length - 1];
+    if (g && x.km - last <= 0.1) { if (x.d < g.d) Object.assign(g, x); } else out.push({ ...x });
+    last = x.km;
+  }
+  return out;
+}
+
+/** Portion voulue entre deux points touchés : le couple de passages le plus court ; un passage plus éloigné du doigt compte un peu moins. */
+export function closest(from, to) {
+  const near = l => Math.min(...l.map(x => x.d)), df = near(from), dt = near(to); let best = null;
+  for (const x of from) for (const y of to) { const v = Math.abs(x.km - y.km) * 1000 + 20 * (x.d - df + y.d - dt); if (!best || v < best.v) best = { v, a: x.km, b: y.km }; }
+  return best;
+}
+
 /**
  * Raccorde un chemin jamais pris (route, du point touché vers la sortie) à la portion de a à b (km) d'une sortie.
  * Il s'arrête dès qu'il touche la portion, et ses altitudes sont recalées sur celles de la sortie.
