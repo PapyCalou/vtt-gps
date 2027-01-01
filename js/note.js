@@ -10,7 +10,7 @@ const DIR = '(?:montees?|montant|monter|remonter|grimper|grimpant|descentes?|des
 const HARD = '(?:difficiles?|durs?|dure|dures|techniques?|raides?|casse[- ]gueule|engages?)';
 const STRONG = '(?:tres|trop|super|hyper|extremement|vraiment|ultra)';
 const LIKE = '(?:super|genial|geniale|top|excellente?|parfaite?|magnifique|agreables?|sympas?|sympathique|adore|aime|privilegier|privilegie|a refaire|favori|beau|belle|jolie?|bon|bonne|tres bien|un regal)';
-const BAN = '(?:interdire|interdite?s?|interdis|a bannir|a eviter|eviter|evite|impraticable|infaisable|(?:a )?ne (?:pas|plus|jamais|plus jamais) (?:le |la |y )?(?:re)?(?:faire|prendre|emprunter|passer|proposer|monter|descendre|aller)|(?:ne )?veux (?:pas|plus|jamais|plus jamais) (?:le |la |y |l )?(?:re)?(?:faire|prendre|passer|voir|aller|emprunter)|plus jamais|a proscrire)';
+const BAN = '(?:interdire|interdite?s?|interdis|a bannir|a eviter|eviter|evite|impraticable|(?:propriete|chemin|terrain|domaine) privee?|infaisable|(?:a )?ne (?:pas|plus|jamais|plus jamais) (?:le |la |y )?(?:re)?(?:faire|prendre|emprunter|passer|proposer|monter|descendre|aller)|(?:ne )?veux (?:pas|plus|jamais|plus jamais) (?:le |la |y |l )?(?:re)?(?:faire|prendre|passer|voir|aller|emprunter)|plus jamais|a proscrire)';
 const norm = s => s.toLowerCase().replace(/œ/g, 'oe').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’']/g, ' ').replace(/\b(d)[ .]*(f)[ .]*(c)[ .]*(i)\b\.?/g, 'dfci').replace(/\s+/g, ' ').trim();
 const all = (s, re) => [...s.matchAll(new RegExp(`\\b${re}\\b`, 'g'))];
 
