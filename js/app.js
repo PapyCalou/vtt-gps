@@ -337,7 +337,7 @@ function drawTracks(fit) {
     const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: 0.9 });
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
-    if (isSel) { drawDfci(t); drawSlopes(t, S.segEdit ? [] : marksOf(t).segs.map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
+    if (isSel) { if (!S.segEdit) drawDfci(t); drawSlopes(t, S.segEdit ? [] : marksOf(t).segs.map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
     if (!isSel) trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
     if (isSel) { selLine = line; drawEnds(t); arrowPts = t.pts; drawArrows(); }
   }
@@ -386,7 +386,7 @@ function drawSlopes(t, marked) {
 const DFCI = { fill: '#ffd60a', edge: '#4a3b00' }, NET_ZOOM = 12;
 const dfciRenderers = {}, dfciLines = new Map();
 const dfciLine = (ll, pane, color, weight) => L.polyline(ll, { pane, renderer: dfciRenderers[pane] ||= L.canvas({ pane }), color, weight, opacity: 1, lineCap: 'butt', interactive: false });
-/** Bande jaune sous les portions du tracé qui suivent une piste DFCI ; les pistes sont demandées à l'IGN la première fois. */
+/** Bande jaune sous les portions du tracé qui suivent une piste DFCI (absente pendant le marquage d'un segment, lui aussi en jaune) ; les pistes sont demandées à l'IGN la première fois. */
 function drawDfci(t) {
   const d = dfciOf(t.pts); if (!d) return askDfci(t.pts);
   for (const [color, weight] of [[DFCI.edge, 24], [DFCI.fill, 20]]) for (const r of d.runs) trackLayer.addLayer(dfciLine(r.pts.map(p => [p[0], p[1]]), 'dfci', color, weight));
@@ -420,7 +420,7 @@ function fillDfci() {
     el.innerHTML = d ? (d.km >= 0.1 ? `<i></i>DFCI <b>${fr(d.km, 1)} km</b>, ${pct ? `${pct} %` : 'moins de 1 %'} du tracé` : 'Pas de piste DFCI')
       : dfciAsked.get(t.pts) === 'wait' ? 'Recherche des pistes DFCI…' : 'Pistes DFCI indisponibles : la carte de l\'IGN ne répond pas.';
   }
-  const g = $('#dfciband'), d = g && dfciOf(S.tracks.find(t => t.id === S.sel)?.pts || []); if (!d) return;
+  const g = !S.segEdit && $('#dfciband'), d = g && dfciOf(S.tracks.find(t => t.id === S.sel)?.pts || []); if (!d) return;
   const km = +g.dataset.km, x = v => 38 + Math.min(1, v / km) * 554;
   g.innerHTML = d.runs.map(r => `<rect x="${x(r.a).toFixed(1)}" y="${g.dataset.y}" width="${Math.max(1, x(r.b) - x(r.a)).toFixed(1)}" height="5" fill="${DFCI.fill}" stroke="${DFCI.edge}" stroke-width=".8"/>`).join('');
 }
