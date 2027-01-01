@@ -404,13 +404,18 @@ function drawTracks(fit) {
   else if (fit && list.length) map.fitBounds(L.latLngBounds(list.flatMap(t => t.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] });
 }
 
-// Panneau d'interdiction sur chaque segment interdit ; le toucher en donne la raison, sauf pendant le choix d'une portion, où l'on vise le tracé.
-const signIcon = () => L.divIcon({ className: 'sign', iconSize: [26, 26], html: '<svg viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="12" fill="#c8102e" stroke="#fff" stroke-width="2"/><rect x="5.5" y="10.5" width="15" height="5" rx="1" fill="#fff"/></svg>' });
+// Panneau sur chaque segment interdit, étoile sur chaque segment à privilégier ; les toucher dit le sens et la raison, sauf pendant le choix d'une portion, où l'on vise le tracé.
+const SIGNS = {
+  like: { word: 'à privilégier', both: 'À privilégier dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#fff" stroke="#0b9e4f" stroke-width="2"/><path d="M13 4.5l2.5 5.4 5.9.7-4.4 4 1.2 5.8-5.2-2.9-5.2 2.9 1.2-5.8-4.4-4 5.9-.7z" fill="#ffb300" stroke="#8a5a00" stroke-width="1" stroke-linejoin="round"/>' },
+  avoid: { word: 'interdit', both: 'Interdit dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#c8102e" stroke="#fff" stroke-width="2"/><rect x="5.5" y="10.5" width="15" height="5" rx="1" fill="#fff"/>' },
+};
 function drawSigns(segs) {
-  for (const s of segs.filter(isForbidden)) {
-    const p = signAt(s), ways = waysOf(s.pts).filter(w => markOf(s, w.back) === 'avoid'), why = reasonLabel(whyOf(s));
-    const m = L.marker([p[0], p[1]], { icon: signIcon(), interactive: !S.segEdit, keyboard: !S.segEdit, title: S.segEdit ? '' : `Interdit : ${s.name}` });
-    if (!S.segEdit) m.bindPopup(`<b>${esc(s.name)}</b><br>${ways.length > 1 ? 'Interdit dans les deux sens' : `${ways[0].label} : interdit`}${why ? `<br>Raison : ${why.toLowerCase()}` : ''}`, { autoPanPaddingTopLeft: [70, 12], autoPanPaddingBottomRight: [60, 12] });
+  for (const s of segs) for (const [k, sign] of Object.entries(SIGNS)) {
+    const ways = waysOf(s.pts).filter(w => markOf(s, w.back) === k); if (!ways.length) continue;
+    const p = signAt(s, k), why = k === 'avoid' && reasonLabel(whyOf(s)), free = !S.segEdit;
+    const icon = L.divIcon({ className: 'sign', iconSize: [26, 26], html: `<svg viewBox="0 0 26 26" aria-hidden="true">${sign.svg}</svg>` });
+    const m = L.marker([p[0], p[1]], { icon, interactive: free, keyboard: free, title: free ? `${MARKS[k].label} : ${s.name}` : '' });
+    if (free) m.bindPopup(`<b>${esc(s.name)}</b><br>${ways.length > 1 ? sign.both : `${ways[0].label} : ${sign.word}`}${why ? `<br>Raison : ${why.toLowerCase()}` : ''}`, { maxWidth: 190, autoPanPaddingTopLeft: [70, 12], autoPanPaddingBottomRight: [60, 12] });
     trackLayer.addLayer(m);
   }
 }
@@ -842,7 +847,7 @@ const qualHtml = (q, attr) => Object.entries(QUALITIES).map(([key, list]) => `<d
 
 function segRow(s) {
   const attr = `data-id="${s.id}"`, open = S.segOpen === s.id;
-  const says = waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => { const k = markOf(s, w.back); return `<span class="tag mark" style="--mc:var(--${k})">${w.label} : ${MARKS[k].label.toLowerCase()}</span>`; });
+  const says = waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => { const k = markOf(s, w.back); return `<span class="tag mark" style="--mc:var(--${k})">${k === 'like' ? '★ ' : ''}${w.label} : ${MARKS[k].label.toLowerCase()}</span>`; });
   const both = markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' ? ['<span class="tag mark" style="--mc:var(--avoid)">Interdit</span>'] : says;
   const quals = [reasonLabel(whyOf(s)), s.level != null && LEVELS[s.level]?.label, ...QUALITIES.tags.filter(([v]) => s.tags?.includes(v)).map(([, l]) => l), wayLabel(s.way)].filter(Boolean).map(l => `<span class="tag">${l}</span>`);
   return `<li><div class="card" style="--tc:var(--${mainMark(s) || 'muted'})">
@@ -1822,7 +1827,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.35 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
+  <p class="muted small">VTT-GPS version 3.36 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {

@@ -62,9 +62,9 @@ export const isForbidden = s => markOf(s, false) === 'avoid' || markOf(s, true) 
 /** Raison de l'interdiction. Les segments interdits avant la version 3.33 n'en ont pas : leur nom la donne parfois. */
 export const whyOf = s => (!isForbidden(s) ? '' : s.why ?? reasonIn(s.name));
 
-/** Place du panneau : au milieu si les deux sens sont interdits, sinon à l'entrée du sens interdit. */
-export function signAt(s) {
-  const c = cumKm(s.pts), f = markOf(s, false) === 'avoid', b = markOf(s, true) === 'avoid';
+/** Place du panneau (avoid) ou de l'étoile (like) : au milieu si les deux sens ont cet avis, sinon à l'entrée du sens concerné. */
+export function signAt(s, mark) {
+  const c = cumKm(s.pts), f = markOf(s, false) === mark, b = markOf(s, true) === mark;
   return pointAt(s.pts, c, f && b ? c[c.length - 1] / 2 : f ? 0 : c[c.length - 1]);
 }
 
