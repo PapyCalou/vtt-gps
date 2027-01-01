@@ -33,7 +33,7 @@ const S = {
   f: { ...NO_FILTER, sort: 'date' },
   idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '', up: false, upMin: 10, down: false }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null, picking: null,
-  notes: [], note: null,
+  notes: [], note: null, bareOnce: false,
   edit: null, pType: '', mapOf: 'sorties',
 };
 
@@ -255,7 +255,7 @@ async function saveNote() {
   noteStop(); S.note = null;
   S.notes.push({ id: uid(), at: n.at, pos: n.pos, acc: n.acc, text, q, updatedAt: Date.now() });
   try { await saveNotes(); toast('Noté. Vous le placerez sur la sortie au retour.'); } catch (_) { toast('La note n\'a pas pu être enregistrée sur cet appareil.'); }
-  render(true);
+  S.bareOnce = true; render(); setTimeout(() => map.setView(n.pos, Math.max(map.getZoom(), 16)), 50);
 }
 
 // Notes dictées à Siri : le raccourci les ajoute à un fichier texte, relu en entier à chaque fois ; celles déjà reçues sont ignorées.
@@ -377,19 +377,28 @@ function initMap() {
   });
 }
 
+// Traces masquées pour voir les chemins du fond de carte : au choix (retenu sur l'appareil), ou le temps de regarder une note.
+const bare = () => S.bareOnce || !!S.settings.bare;
+function drawBareBtn(show) { const b = $('#bare'); b.hidden = !show; b.textContent = bare() ? 'Afficher les traces' : 'Masquer les traces'; }
+// Notes encore à placer : un repère à toucher.
+function drawNotes() {
+  for (const n of openNotes()) trackLayer.addLayer(L.circleMarker(n.pos, { radius: 9, color: '#fff', weight: 3, fillColor: '#7b2cbf', fillOpacity: 1, bubblingMouseEvents: false }).bindPopup(esc(noteWords(n.q) || n.text)));
+}
+
 // Quand une sortie est choisie ou qu'un parcours est proposé dans Idées, lui seul est tracé : les autres sorties le rendraient illisible.
 function drawTracks(fit) {
   trackLayer.clearLayers(); hoverMarker = segLine = arrowLayer = arrowPts = null;
   drawNet();
-  showPick();
+  showPick(); drawBareBtn(false);
   if (S.picking) return drawPicking(fit);
   if (S.edit) return drawEdit(fit);
   const planMap = S.tab === 'parcours' || (S.tab === 'carte' && S.mapOf === 'parcours');
   const showLoops = !S.sel && !!S.loops?.length && (S.tab === 'idees' || (S.tab === 'carte' && S.loopMap));
   const selected = S.tracks.filter(t => t.id === S.sel);
   const list = S.sel ? selected : showLoops || S.segList ? [] : planMap ? plansShown() : visible();
-  let selLine;
-  for (const t of list) {
+  const all = !S.sel && !showLoops && !S.segList && !planMap, hide = all && bare(); let selLine;
+  drawBareBtn(all);
+  for (const t of hide ? [] : list) {
     const isSel = t.id === S.sel, color = TYPES[t.type].color;
     const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: 0.9 });
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
@@ -412,6 +421,7 @@ function drawTracks(fit) {
   }
   if (S.segEdit) drawSegEdit();
   else if (!S.sel) for (const s of S.tab === 'idees' || showLoops || planMap ? [] : segsOf(S.segList ? '' : S.f.type)) { drawSeg(s.pts, mainMark(s), s); drawSigns([s]); }
+  if (all && S.tab !== 'idees') drawNotes();
   const target = S.segFit && S.segs.find(s => s.id === S.segFit && !s.d); S.segFit = null;
   if (target) return map.fitBounds(L.latLngBounds(target.pts.map(p => [p[0], p[1]])), { padding: [30, 30], maxZoom: 16 });
   if (S.segList && !S.sel) { const all = segsOf(); if (fit && all.length) map.fitBounds(L.latLngBounds(all.flatMap(s => s.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
@@ -1941,7 +1951,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.44 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
+  <p class="muted small">VTT-GPS version 3.46 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {
@@ -2090,7 +2100,8 @@ const ACTIONS = {
     if (n.q.way) { s.way = n.q.way; s.wayAuto = false; }
     endNote(n.id); await saveSegs(); await saveNotes(); toast(`Segment « ${s.name} » complété.`); render();
   },
-  noteshow: el => { const n = S.notes.find(x => x.id === el.dataset.id); S.tab = 'carte'; S.mapOf = 'sorties'; S.loopMap = false; render(); setTimeout(() => { map.setView(n.pos, 16); L.popup().setLatLng(n.pos).setContent(esc(noteWords(n.q) || n.text)).openOn(map); }, 50); },
+  bare: () => { S.settings.bare = !bare(); S.bareOnce = false; saveSettings(); drawTracks(); },
+  noteshow: el => { const n = S.notes.find(x => x.id === el.dataset.id); S.bareOnce = true; S.tab = 'carte'; S.mapOf = 'sorties'; S.loopMap = false; render(); setTimeout(() => { map.setView(n.pos, 16); L.popup().setLatLng(n.pos).setContent(esc(noteWords(n.q) || n.text)).openOn(map); }, 50); },
   notedel: async el => { if (!confirm('Effacer cette note ?')) return; endNote(el.dataset.id); await saveNotes(); render(); },
   idea: findIdeas,
   loops: () => { S.loopFavs = favsForLoops(); return genLoops(); },
@@ -2157,7 +2168,7 @@ document.addEventListener('click', e => {
     // Carte ouverte depuis Idées : on y retrouve les boucles proposées. Depuis une autre rubrique : toutes les sorties.
     if (S.edit && !closeEdit()) return;
     if (S.tab !== 'carte') { S.loopMap = S.tab === 'idees'; S.mapOf = S.tab; }
-    S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; S.segList = S.htOpen = false; return render(true);
+    S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; S.segList = S.htOpen = S.bareOnce = false; map.closePopup(); return render(true);
   }
   const el = e.target.closest('[data-act]');
   if (el && ACTIONS[el.dataset.act]) ACTIONS[el.dataset.act](el);
