@@ -221,10 +221,12 @@ export function roadStarts(g) {
 /* ---------- L'itinéraire ---------- */
 
 const TWICE = 12;         // surcoût d'un passage obligé repris en sens inverse
+const CROSS = 400;        // surcoût, en mètres, d'un carrefour par où l'itinéraire passe déjà
+const CROSSED = 0.05;     // ce que chaque croisement retire à un itinéraire
 
 // Plus court chemin de u à v sur les voies encore libres ; renvoie [{ k, d }] (voie, sens) ou null. force : reprendre une voie déjà prise est permis, mais coûteux.
 // Sans v : coût du meilleur chemin vers chaque carrefour.
-function route(g, u, v, used, noise, shift, past, maxCost, force) {
+function route(g, u, v, used, noise, shift, past, maxCost, force, busy) {
   if (u === v) return [];
   const { adj, edges } = g, dist = new Map([[u, 0]]), prev = new Map(), hn = [u], hd = [0], done = new Set();
   while (hn.length) {
@@ -236,7 +238,7 @@ function route(g, u, v, used, noise, shift, past, maxCost, force) {
     for (const k of adj[n]) {
       const e = edges[k], d = e.a === n ? 0 : 1, t = d ? e.a : e.b;
       if (!e.ok[d] || done.has(t) || (used[k] && !force && (!e.bridge || used[k] > 1))) continue;
-      const c = dn + e.len * (1 + 4 * (1 - Math.min(1, e.val[d])) + (past[k] ? 1.5 : 0)) * (1 + e.out / e.len) * (used[k] ? TWICE : 1) * noise[(k + shift) % noise.length];
+      const c = dn + e.len * (1 + 4 * (1 - Math.min(1, e.val[d])) + (past[k] ? 1.5 : 0)) * (1 + e.out / e.len) * (used[k] ? TWICE : 1) * noise[(k + shift) % noise.length] + (busy?.[t] && t !== v ? CROSS : 0);
       if (c >= (dist.get(t) ?? Infinity)) continue;
       dist.set(t, c); prev.set(t, { k, d });
       let i = hn.length; hn.push(t); hd.push(c);
@@ -284,21 +286,23 @@ export function through(g, start, stops, closed) {
  * Renvoie { steps: [{ k, d }], km, dplus, ratio, twice } ou null.
  */
 export async function compose(g, start, { closed = true, ratio, past = new Uint8Array(g.edges.length), ms = 2500, rounds = 9000, tick = () => {}, seed = null, stops = [], ordered = false, short = false }) {
-  const { edges, nodes } = g, used = new Uint8Array(edges.length), noise = Float32Array.from({ length: 997 }, () => 0.6 + Math.random() * 0.8);
+  const { edges, nodes } = g, used = new Uint8Array(edges.length), busy = new Uint16Array(nodes.length), noise = Float32Array.from({ length: 997 }, () => 0.6 + Math.random() * 0.8);
   const wanted = new Set(stops), base = seed ? seed.reduce((n, s) => n + edges[s.k].len, 0) || 1 : 1;
-  let walk = seed ? seed.slice() : [], cur, best = null, bestWalk = walk; for (const s of walk) used[s.k]++;
+  let walk = seed ? seed.slice() : [], cur, best = null, bestWalk = walk; 
+  const take = (s, n) => { used[s.k] += n; busy[edges[s.k].a] += n; busy[edges[s.k].b] += n; };
+  for (const s of walk) take(s, 1);
   const score = w => {
     let len = 0, val = 0, up = 0, out = 0, twice = 0, old = 0, again = 0; const seen = new Set(), at = new Set([start]); let next = ordered && stops[0] === start ? 1 : 0;
     for (const { k, d } of w) {
       const e = edges[k], t = d ? e.a : e.b; len += e.len; up += e.up[d];
-      if (seen.has(k)) twice += e.len; else { seen.add(k); val += e.len * e.val[d]; }
+      const back = seen.has(k); if (back) twice += e.len; else { seen.add(k); val += e.len * e.val[d]; }
       out += e.out; if (past[k]) old += e.len;
-      if (at.has(t)) again++; else at.add(t);
+      if (!at.has(t)) at.add(t); else if (!back && t !== start) again++;
       if (ordered) while (next < stops.length && stops[next] === t) next++;
     }
     if (!len) return { s: 9, len, up, twice, r: 0 };
     const r = ratio(len / 1000, up); let missed = 0; if (ordered) missed = stops.length - next; else for (const n of wanted) if (!at.has(n)) missed++;
-    return { s: missed * 5 + (short ? len / base * 1.5 : Math.max(0, Math.abs(r - 1) - 0.03) * 2) + (1 - val / len) * 1.4 + twice / len * 4 + out / len * 1.5 + old / len * 0.7 + again * 0.006, len, up, twice, r };
+    return { s: missed * 5 + (short ? len / base * 1.5 : Math.max(0, Math.abs(r - 1) - 0.03) * 2) + (1 - val / len) * 1.4 + twice / len * 4 + out / len * 1.5 + old / len * 0.7 + again * CROSSED, len, up, twice, r, again };
   };
   cur = score(walk); best = cur;
   // Une voie au hasard, plutôt intéressante et pas trop loin, par où faire passer la portion refaite.
@@ -320,22 +324,22 @@ export async function compose(g, start, { closed = true, ratio, past = new Uint8
     const size = walk.length, at = i => i ? (walk[i - 1].d ? edges[walk[i - 1].k].a : edges[walk[i - 1].k].b) : start;
     const i = Math.floor(Math.random() * (size + 1)), tail = !closed && (Math.random() < 0.3 || !size);
     const j = tail ? size : Math.min(size, i + Math.floor(Math.random() ** 2 * (size * 0.5 + 1)));
-    const u = at(i), v = at(j), cut = walk.slice(i, j); for (const s of cut) used[s.k]--;
-    const undo = add => { for (const s of add) used[s.k]--; for (const s of cut) used[s.k]++; };
+    const u = at(i), v = at(j), cut = walk.slice(i, j); for (const s of cut) take(s, -1);
+    const undo = add => { for (const s of add) take(s, -1); for (const s of cut) take(s, 1); };
     const shift = Math.floor(Math.random() * 997), reach = Math.max(400, Math.random() * 3000), mid = []; let ok = true;
     if (tail || u === v || Math.random() < 0.7) {
       const k = pick(nodes[u], reach);
       if (k < 0) ok = false; else {
-        const e = edges[k], d = e.ok[0] && (!e.ok[1] || (e.val[0] - e.val[1] + (Math.random() - 0.5) * 0.4) > 0) ? 0 : 1, a = route(g, u, d ? e.b : e.a, used, noise, shift, past, 25000);
-        if (!a || a.some(s => s.k === k)) ok = false; else { mid.push(...a, { k, d }); for (const s of mid) used[s.k]++; }
+        const e = edges[k], d = e.ok[0] && (!e.ok[1] || (e.val[0] - e.val[1] + (Math.random() - 0.5) * 0.4) > 0) ? 0 : 1, a = route(g, u, d ? e.b : e.a, used, noise, shift, past, 25000, false, busy);
+        if (!a || a.some(s => s.k === k)) ok = false; else { mid.push(...a, { k, d }); for (const s of mid) take(s, 1); }
       }
     }
-    if (ok && !tail) { const from = mid.length ? (mid[mid.length - 1].d ? edges[mid[mid.length - 1].k].a : edges[mid[mid.length - 1].k].b) : u, b = route(g, from, v, used, noise, shift, past, 40000); if (b) { mid.push(...b); for (const s of b) used[s.k]++; } else ok = false; }
+    if (ok && !tail) { const from = mid.length ? (mid[mid.length - 1].d ? edges[mid[mid.length - 1].k].a : edges[mid[mid.length - 1].k].b) : u, b = route(g, from, v, used, noise, shift, past, 40000, false, busy); if (b) { mid.push(...b); for (const s of b) take(s, 1); } else ok = false; }
     if (!ok) { undo(mid); continue; }
     const next = [...walk.slice(0, i), ...mid, ...walk.slice(j)], sc = score(next), heat = 0.06 * (1 - part) ** 2 + 0.0005;
     if (sc.s <= cur.s || Math.random() < Math.exp((cur.s - sc.s) / heat)) { walk = next; cur = sc; if (sc.s < best.s) { best = sc; bestWalk = next; } } else undo(mid);
   }
-  return bestWalk.length ? { steps: bestWalk, km: best.len / 1000, dplus: best.up, ratio: best.r, twice: best.twice / best.len } : null;
+  return bestWalk.length ? { steps: bestWalk, km: best.len / 1000, dplus: best.up, ratio: best.r, twice: best.twice / best.len, crossed: best.again } : null;
 }
 
 /** Points de l'itinéraire, comme ceux du calculateur de sentiers : [[lat, lon, altitude ou null, { town, road, street, kind }]]. */

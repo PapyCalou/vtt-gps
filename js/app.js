@@ -1591,7 +1591,8 @@ async function areaHeights(data, pts) {
   const key = p => p[0] + ',' + p[1], todo = [...new Map(pts.filter(p => !data.ele.has(key(p))).map(p => [key(p), p])).values()];
   try {
     for (let k = 0; k < todo.length; k += HEIGHTS_MAX) {
-      const part = todo.slice(k, k + HEIGHTS_MAX), { height } = await valhalla('/height', { range: false, shape: part.map(p => ({ lat: p[0], lon: p[1] })) });
+      const part = todo.slice(k, k + HEIGHTS_MAX), ask = () => valhalla('/height', { range: false, shape: part.map(p => ({ lat: p[0], lon: p[1] })) });
+      const { height } = await ask().catch(ask);          // un second essai suffit en général
       part.forEach((p, n) => data.ele.set(key(p), height[n]));
     }
   } catch (_) { return null; }
@@ -1637,7 +1638,7 @@ async function genArea(type, start, goal, fail) {
       const walk = await compose(g, at, { closed: i.back, past, seed, stops, ordered: i.ordered, short, tick, ms: pass ? 1200 : 2500, ratio: (km, up) => goal.ratio({ km, dplus: heights ? up * fix : null }) });
       if (!walk) break;
       const coords = coordsOf(g, walk.steps), share = sharesOf(g, walk.steps);
-      const l = { type, how: i.how, overlap: overlapOf(coords), out: inZone ? share.out / 1000 : 0, ridden: share.ridden, walk, ...wayKinds(coords, coords[0]), ...prefFit(coords, prefs), ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2], t: null }))) };
+      const l = { type, how: i.how, overlap: overlapOf(coords), out: inZone ? share.out / 1000 : 0, ridden: share.ridden, crossed: walk.crossed, walk, ...wayKinds(coords, coords[0]), ...prefFit(coords, prefs), ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2], t: null }))) };
       // Un segment interdit échappé au tri des voies : elles sont fermées, et la recherche recommence.
       if (isBanned(l)) { banned = true; for (const s of walk.steps) if (g.edges[s.k].bad[s.d] > 0) g.edges[s.k].ok[s.d] = false; found = null; continue; }
       if (!found || short || Math.abs(goal.ratio(l.stats) - 1) < Math.abs(goal.ratio(found.stats) - 1)) found = l;
@@ -1657,7 +1658,7 @@ async function genArea(type, start, goal, fail) {
   spots.forEach((_, n) => { if (n && !inZone && far[n] > 200) notes.push(`Le point ${n + (start ? 0 : 1)} est à ${fr(far[n])} m du chemin le plus proche.`); });
   if (!heights) notes.push('Le relief n\'a pas pu être lu : le dénivelé est absent et la durée approximative.');
   if (prefs?.up) await Promise.race([Promise.all(ok.map(l => loadFor(l.pts))), new Promise(r => setTimeout(r, 6000))]).catch(() => {});
-  const score = l => (short ? l.stats.km / Math.min(...ok.map(x => x.stats.km)) : Math.abs(goal.ratio(l.stats) - 1)) + prefMiss(l) * 0.5 + marksScore(l) + l.overlap * 0.8 + l.out / l.stats.km + (type === 'route' ? 0 : roadShare(l) * 0.6) + (avoidOld ? l.ridden * 0.5 : 0) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
+  const score = l => (short ? l.stats.km / Math.min(...ok.map(x => x.stats.km)) : Math.abs(goal.ratio(l.stats) - 1)) + prefMiss(l) * 0.5 + marksScore(l) + l.overlap * 0.8 + l.crossed * 0.05 + l.out / l.stats.km + (type === 'route' ? 0 : roadShare(l) * 0.6) + (avoidOld ? l.ridden * 0.5 : 0) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
   S.loopEngine = 'zone'; S.loopNote = notes.join(' ');
   presentLoops(distinct(ok.sort((a, b) => score(a) - score(b))), short ? { ...goal, hours: null, dir: null } : { ...goal, dir: null });
 }
@@ -1912,7 +1913,7 @@ function loopsHtml() {
   <div class="box">
     <p class="muted small">Avec les mêmes critères, l'application propose jusqu'à trois ${free ? 'itinéraires inédits' : 'boucles inédites'} (${TYPES[type].label}${i.type ? '' : ', par défaut'}).</p>
     <div class="field"><label for="i-how">Façon de tracer</label>${sel('data-i="how"', how, [['loop', 'Une boucle depuis un départ'], ['zone', 'Dans une zone que je dessine'], ['via', 'Par des points que je choisis']], 'i-how')}</div>
-    ${free ? `<p class="muted small">${how === 'zone' ? 'L\'itinéraire utilise les chemins de la zone sans reprendre un chemin déjà emprunté, sauf s\'il n\'y a pas d\'autre passage. Il peut sortir un peu de la zone.' : 'L\'itinéraire passe par tous vos points, sans reprendre un chemin déjà emprunté, sauf s\'il n\'y a pas d\'autre passage.'}</p>
+    ${free ? `<p class="muted small">${how === 'zone' ? 'L\'itinéraire utilise les chemins de la zone sans reprendre un chemin déjà emprunté, sauf s\'il n\'y a pas d\'autre passage, et en évitant de le recouper. Il peut sortir un peu de la zone.' : 'L\'itinéraire passe par tous vos points, sans reprendre un chemin déjà emprunté, sauf s\'il n\'y a pas d\'autre passage, et en évitant de le recouper.'}</p>
       ${drawn ? `<p class="small"><b>${how === 'zone' ? `Zone de ${fr(areaKm2(outline(i.zone)), 1)} km²` : plural(i.vias.length, 'point') + ' de passage'}</b></p>` : ''}
       <p><button class="btn block${drawn ? '' : ' primary'}" data-act="draw">${how === 'zone' ? (drawn ? 'Modifier la zone' : 'Dessiner la zone sur la carte') : drawn ? 'Modifier les points' : 'Poser les points sur la carte'}</button></p>
       <div class="field"><label for="i-net">Sentiers</label>${sel('data-i="net"', i.net, [['mix', 'Tous les sentiers'], ['new', 'Éviter ceux de mes anciennes sorties'], ['known', 'Plutôt ceux que je connais']], 'i-net')}</div>` : `<div class="field"><label for="i-net">Itinéraire</label>${sel('data-i="net"', i.net, [['mix', 'Mélange (nouveaux et connus)'], ['known', 'Mes sentiers connus uniquement'], ['new', 'Nouveaux sentiers uniquement']], 'i-net')}</div>
@@ -1940,7 +1941,7 @@ function loopsHtml() {
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">${loopWord(l)} ${n + 1}</span>${l.from ? `<span class="sub">${l.fromKm == null ? 'Départ : ' + esc(l.from).replace(/^départ de /, '') : `À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}`}</span>` : ''}
       <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>${kindsHtml(l)}${l.fit ? `<span class="sub" data-pref="${n}">${prefHtml(l)}</span>` : ''}
-      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % repris en sens inverse</span>` : ''}${l.ridden >= 0.01 ? `<span class="tag">${Math.round(l.ridden * 100)} % déjà roulé</span>` : ''}${l.out >= 0.1 ? `<span class="tag">${fr(l.out, 1)} km hors de la zone</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
+      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % repris en sens inverse</span>` : ''}${l.crossed ? `<span class="tag">${plural(l.crossed, 'croisement')}</span>` : ''}${l.ridden >= 0.01 ? `<span class="tag">${Math.round(l.ridden * 100)} % déjà roulé</span>` : ''}${l.out >= 0.1 ? `<span class="tag">${fr(l.out, 1)} km hors de la zone</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
         <span class="dfci" data-dfci="loop" data-n="${n}"></span>${n === S.loopSel ? slopeLegend(l) : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? (l.how ? 'Affiché' : 'Affichée') + ' sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn" data-act="editloop" data-n="${n}">Modifier</button>
@@ -2098,7 +2099,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.46 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
+  <p class="muted small">VTT-GPS version 3.47 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
 }
 
 function render(fit) {
