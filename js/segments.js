@@ -200,15 +200,19 @@ const BAN_RUN = 120, BAN_NEAR = 16;
 
 /**
  * Ce qu'un tracé emprunte comme segments marqués : kilomètres à privilégier (like), kilomètres interdits dans ce sens (avoid ; `bad` les
- * détaille par segment), segments parcourus au moins à moitié quel que soit le sens (segs), et portions à surligner (parts).
+ * détaille par segment), segments parcourus au moins à moitié quel que soit le sens (segs), portions à surligner (parts)
+ * et passages interdits le long du tracé (bans : { s, a, b }, en km).
  */
 export function measure(pts, segs) {
-  const cells = indexSegments(segs), m = { like: 0, avoid: 0, segs: [], parts: [], bad: new Map() }, per = new Map();
+  const cells = indexSegments(segs), m = { like: 0, avoid: 0, segs: [], parts: [], bans: [], bad: new Map() }, per = new Map();
   if (!cells.size) return m;
-  const steps = resample(pts, 20), marks = steps.map(() => ''), runs = new Map();
+  const steps = resample(pts, 20), ends = []; steps.reduce((n, r, i) => ends[i] = n + r[4] / 1000, 0);
+  const marks = steps.map(() => ''), runs = new Map();
   const close = (s, run) => {
     if (run.len < Math.min(BAN_RUN, s.km * 600) || run.d / run.at.length > BAN_NEAR) return;
     for (const i of run.at) marks[i] = 'avoid';
+    const i = run.at[0];
+    m.bans.push({ s, a: ends[i] - steps[i][4] / 1000, b: ends[run.at[run.at.length - 1]] });
     m.bad.set(s, (m.bad.get(s) || 0) + run.len / 1000);
   };
   steps.forEach((r, i) => {
