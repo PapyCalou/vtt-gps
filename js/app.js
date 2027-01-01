@@ -1835,7 +1835,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.39 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
+  <p class="muted small">VTT-GPS version 3.40 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {
