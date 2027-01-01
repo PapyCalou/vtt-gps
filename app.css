@@ -246,3 +246,10 @@ body.noting #panel .btn.block { padding: 16px; margin-top: 8px; font-size: 17px;
 .dfci { width: 100%; font-size: 13px; margin: 6px 0 0; }
 .dfci i { display: inline-block; width: 16px; height: 8px; margin-right: 6px; background: #ffd60a; border: 1px solid #4a3b00; }
 .leaflet-control-layers-overlays label { font-weight: 600; }
+
+/* Options de tracé d'une boucle */
+.prefs { border: 0; padding: 0; margin-inline: 0; min-width: 0; }
+.prefs legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.prefs .check { min-height: 36px; }
+.prefs-min { display: flex; align-items: center; gap: 8px; margin: 0 0 6px 26px; }
+.prefs-min select { width: auto; }
