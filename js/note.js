@@ -75,7 +75,7 @@ export function parseNote(text) {
 
 /** Résumé d'un avis, en mots. */
 export function noteWords(q) {
-  const way = { single: 'single', dfci: 'DFCI', petite: 'petite route', dep: 'départementale', nat: 'nationale' }, w = { like: 'à privilégier', avoid: 'interdit' };
+  const way = { single: 'single', dfci: 'DFCI', petite: 'petite route', dep: 'départementale', nat: 'nationale' }, w = { like: 'favori', avoid: 'interdit' };
   const out = [way[q.way], q.level != null && LEVELS[q.level].label.toLowerCase(), q.tags?.includes('agreable') && 'agréable', q.tags?.includes('vue') && 'joli point de vue'];
   if (q.up && q.up === q.down) out.push(`${w[q.up]} dans les deux sens`);
   else out.push(q.down && `${w[q.down]} en descente`, q.up && `${w[q.up]} en montée`);
