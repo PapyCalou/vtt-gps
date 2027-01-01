@@ -47,6 +47,11 @@ export function wayKind(tags) {
   return /^(secondary|tertiary)/.test(h) ? 'dep' : 'petite';
 }
 
+// Goudron ou non, rue de village ou non, d'après les mêmes étiquettes.
+const SOFT = /surface=(unpaved|gravel|fine_gravel|ground|dirt|earth|grass|compacted|sand|pebblestone|mud|rock|wood)|tracktype=grade[2-5]/;
+export const isPaved = t => !SOFT.test(t) && (/surface=(asphalt|paved|concrete|paving_stones|sett|cobblestone)/.test(t) || /highway=(residential|living_street|unclassified|tertiary|secondary|primary|trunk|service|pedestrian)/.test(t));
+export const isStreet = t => /highway=(residential|living_street|pedestrian)/.test(t) && !SOFT.test(t);
+
 const KY = 110540, NEAR = 25;                 // à moins de 25 m, deux passages sont le même chemin
 const CLAT = 0.00025, CLON = 0.00035;         // mailles d'environ 28 m
 const kxAt = lat => 111320 * Math.cos(lat * Math.PI / 180);
