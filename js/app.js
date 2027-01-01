@@ -10,6 +10,7 @@ import { parseNote, parseSiri, noteWords, ridesAt, spanAt, votes } from './note.
 import { SLOPES, FLAT, grader, slopes } from './slope.js';
 import { arrowsOn } from './arrows.js';
 import { WAYS, waysOn } from './voies.js';
+import { CLIMBS, tuneProfile, fitOf, missOf, climbsOn } from './prefs.js';
 import { dfciOf, loadFor, load as loadDfci, tilesIn, linesOf } from './dfci.js';
 import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { loadRegions, placeOf } from './regions.js';
@@ -30,7 +31,7 @@ const S = {
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique', flat: FLAT },
   tab: 'sorties', sel: null, queue: [], editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
-  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '' }, ideaRes: null, ideaFavs: null, loopFavs: null,
+  idea: { type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '', up: false, upMin: 10, down: false }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null, picking: null,
   notes: [], note: null,
   edit: null, pType: '', mapOf: 'sorties',
@@ -495,6 +496,7 @@ function fillDfci() {
     el.innerHTML = d ? (d.km >= 0.1 ? `<i></i>DFCI <b>${fr(d.km, 1)} km</b>, ${pct ? `${pct} %` : 'moins de 1 %'} du tracé` : 'Pas de piste DFCI')
       : dfciAsked.get(t.pts) === 'wait' ? 'Recherche des pistes DFCI…' : 'Pistes DFCI indisponibles : la carte de l\'IGN ne répond pas.';
   }
+  for (const el of document.querySelectorAll('[data-pref]')) if (S.loops?.[el.dataset.pref]) el.innerHTML = prefHtml(S.loops[el.dataset.pref]);
   const g = !S.segEdit && $('#dfciband'), d = g && dfciOf(S.tracks.find(t => t.id === S.sel)?.pts || []); if (!d) return;
   const km = +g.dataset.km, x = v => 38 + Math.min(1, v / km) * 554;
   g.innerHTML = d.runs.map(r => `<rect x="${x(r.a).toFixed(1)}" y="${g.dataset.y}" width="${Math.max(1, x(r.b) - x(r.a)).toFixed(1)}" height="5" fill="${DFCI.fill}" stroke="${DFCI.edge}" stroke-width=".8"/>`).join('');
@@ -1083,6 +1085,10 @@ const DIR_MAX = 50;       // écart toléré, en degrés, entre la direction vou
 const offDir = (t, dir) => dir == null ? 0 : turn(heading(t.pts), dir);
 const dirScore = (t, dir) => offDir(t, dir) / 180;      // à qualité égale, la boucle la mieux orientée passe devant
 
+// Options de tracé demandées, ou null. Elles ont besoin du type de chaque voie : ni pour les autres pratiques, ni pour les boucles faites de vos seules traces.
+const canPrefer = type => type === 'vtt' && S.idea.net !== 'known';
+const prefsOf = type => { const i = S.idea; return canPrefer(type) && (i.up || i.down) ? { up: i.up, down: i.down, min: +i.upMin, flat: S.settings.flat } : null; };
+
 /**
  * Objectif d'une recherche de boucles : une durée ou une distance, et une direction facultative (dir, en degrés, ou null).
  * En durée, km n'est qu'une première distance à essayer : chaque boucle tracée est ensuite jugée sur sa durée estimée, dénivelé compris.
@@ -1092,7 +1098,7 @@ function loopGoal(type, start) {
   const i = S.idea, hours = i.mode === 'dur' ? +i.dur : null, f = factor(type), climb = usualClimb(type, start);
   const est = st => estimate(type, st.km, st.dplus ?? st.km * climb, f);
   const km = hours ? hours * 3600 / (est({ km: 100, dplus: 100 * climb }) / 100) : +i.km;
-  return { hours, km, dir: i.dir === '' ? null : +i.dir, est, ratio: st => hours ? est(st) / 3600 / hours : st.km / km };
+  return { hours, km, dir: i.dir === '' ? null : +i.dir, prefs: prefsOf(type), est, ratio: st => hours ? est(st) / 3600 / hours : st.km / km };
 }
 const gapTag = (sec, hours) => { const gap = sec / 3600 - hours; return Math.abs(gap) < 0.1 ? 'pile dans le temps' : `${gap > 0 ? '+' : '−'} ${fmtDur(Math.abs(gap) * 3600)}`; };
 
@@ -1194,47 +1200,50 @@ async function outOfTown(cands) {
 const BROUTER = 'https://brouter.de/brouter';
 const BR_PROFILE = { vtt: { file: 'mtb' }, gravel: { file: 'gravel' }, rando: { file: 'hiking-mountain' }, route: { builtin: 'fastbike', opts: '&profile:allow_ferries=0&profile:consider_town=1' } };
 const brIds = {};
-async function brProfile(type, force) {
-  const p = BR_PROFILE[type];
+async function brProfile(type, force, prefs) {
+  const p = BR_PROFILE[type], id = type + (prefs ? JSON.stringify(prefs) : '');
   if (p.builtin) return p.builtin;
-  if (brIds[type] && !force) return brIds[type];
-  const text = await (await fetch(`profiles/${p.file}.brf`)).text();
+  if (brIds[id] && !force) return brIds[id];
+  let text = await (await fetch(`profiles/${p.file}.brf`)).text();
+  if (prefs) text = tuneProfile(text, prefs);
   const j = await (await fetch(BROUTER + '/profile', { method: 'POST', body: text })).json();
   if (j.error || !j.profileid) throw new Error('profil refusé : ' + j.error);       // sans « status » : on passe au calculateur de secours
-  return (brIds[type] = j.profileid);
+  return (brIds[id] = j.profileid);
 }
 // Les segments interdits deviennent des zones très « coûteuses » de 20 m de rayon : le calcul les contourne sans rester bloqué, et un tracé qui y passe quand même est écarté ensuite.
 // Nature d'une voie d'après ses étiquettes OpenStreetMap : goudron ou non, rue de village ou non.
 const SOFT = /surface=(unpaved|gravel|fine_gravel|ground|dirt|earth|grass|compacted|sand|pebblestone|mud|rock|wood)|tracktype=grade[2-5]/;
 const isPaved = t => !SOFT.test(t) && (/surface=(asphalt|paved|concrete|paving_stones|sett|cobblestone)/.test(t) || /highway=(residential|living_street|unclassified|tertiary|secondary|primary|trunk|service|pedestrian)/.test(t));
 const isStreet = t => /highway=(residential|living_street|pedestrian)/.test(t) && !SOFT.test(t);
-// block : tracés à quitter franchement, pour obtenir un vrai autre chemin.
+// block : tracés à quitter franchement, pour obtenir un vrai autre chemin. prefs : options de tracé (prefsOf).
 // hard : segments interdits que le calcul ne peut pas traverser du tout, quand le détour « coûteux » n'a pas suffi.
-async function brRoute(type, pts, avoid, shun = [], block = [], hard = []) {
+async function brRoute(type, pts, avoid, shun = [], block = [], prefs = null, hard = []) {
   // Rues de village à contourner : zones « coûteuses » de 70 m de rayon, que le calcul évite s'il existe un autre chemin.
   const nogos = avoidPoints(avoid, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`).concat(shun.map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},70,40`), avoidPoints(block, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20,400`), avoidPoints(hard, 60).map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)},20`)).join('|');
   const ask = async id => fetch(`${BROUTER}?lonlats=${pts.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|')}&profile=${id}&alternativeidx=0&format=geojson${BR_PROFILE[type].opts || ''}${nogos ? '&nogos=' + nogos : ''}`);
-  let r = await ask(await brProfile(type));
+  let r = await ask(await brProfile(type, false, prefs));
   if (!r.ok && !BR_PROFILE[type].builtin) {
     const txt = await r.clone().text();
-    if (/profile/i.test(txt)) r = await ask(await brProfile(type, true));   // profil expiré côté serveur : on le renvoie
+    if (/profile/i.test(txt)) r = await ask(await brProfile(type, true, prefs));   // profil expiré côté serveur : on le renvoie
   }
   for (const wait of [2000, 5000]) {                                         // serveur surchargé : un nouvel essai suffit en général
     if (r.ok || !/watchdog|retry later/.test(await r.clone().text())) break;
-    await new Promise(ok => setTimeout(ok, wait)); r = await ask(await brProfile(type));
+    await new Promise(ok => setTimeout(ok, wait)); r = await ask(await brProfile(type, false, prefs));
   }
   if (!r.ok) {
     // Point de passage tombé sur un chemin sans issue vers le reste du réseau : on s'en passe.
     const k = +(/target island detected for section (\d+)/.exec(await r.clone().text())?.[1] ?? NaN) + 1;
-    if (k > 0 && k < pts.length - 1 && pts.length > 4) return brRoute(type, pts.filter((_, n) => n !== k), avoid, shun, block, hard);
+    if (k > 0 && k < pts.length - 1 && pts.length > 4) return brRoute(type, pts.filter((_, n) => n !== k), avoid, shun, block, prefs, hard);
     const e = new Error('brouter'); e.status = r.status; e.detail = (await r.text()).slice(0, 200); throw e;
   }
   const f = (await r.json()).features[0], [head, ...rows] = f.properties.messages || [[]], tags = head.indexOf('WayTags');
   // Chaque ligne du calculateur décrit la portion qui finit à ses coordonnées : on note sur chaque point s'il est en grande ville, sur du goudron, dans une rue.
   const lon = head.indexOf('Longitude'), lat = head.indexOf('Latitude'); let row = 0;
   return f.geometry.coordinates.map(c => {
-    const m = rows[row], t = m?.[tags] || '';
-    if (m && Math.abs(+m[lon] - c[0] * 1e6) < 1.5 && Math.abs(+m[lat] - c[1] * 1e6) < 1.5) row++;
+    // Une ligne peut manquer dans le tracé, près d'un point de passage : on regarde aussi les suivantes, sinon tout le reste garderait son type de voie.
+    let n = row; while (n < row + 6 && rows[n] && !(Math.abs(+rows[n][lon] - c[0] * 1e6) < 1.5 && Math.abs(+rows[n][lat] - c[1] * 1e6) < 1.5)) n++;
+    const hit = n < row + 6 && rows[n], t = (hit || rows[row])?.[tags] || '';
+    if (hit) row = n + 1;
     return [c[1], c[0], c[2], { town: /estimated_town_class=[1-6]/.test(t), road: isPaved(t), street: isStreet(t), kind: wayKind(t) }];
   });
 }
@@ -1273,6 +1282,19 @@ async function guessWay(s) {
     Object.assign(s, { way: kind, wayAuto: true, updatedAt: Date.now() }); await saveSegs();
     if (!S.segEdit && !S.edit && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) render();
   } catch (_) { /* hors ligne ou service occupé : le type de voie reste à indiquer à la main */ }
+}
+// Options de tracé : ce que la boucle en respecte (fit), et ce que donnerait la même à l'envers (back) ; vide sans option.
+const prefFit = (coords, prefs) => { const fit = prefs && fitOf(coords, prefs); return fit ? { prefs, fit, back: missOf(fitOf(coords, prefs, true), prefs) } : {}; };
+const dfciClimb = l => { const d = l.prefs?.up && dfciOf(l.pts); return d ? climbsOn(l.fit, d.runs) : null; };
+const prefMiss = l => l.fit ? missOf(l.fit, l.prefs, dfciClimb(l)) : 0;
+const pctOf = (v, all) => `${Math.round(Math.min(1, v / all) * 100)} %`;
+/** Options de tracé respectées, pour la fiche d'une boucle ; la part de DFCI s'ajoute quand la carte de l'IGN a répondu. */
+function prefHtml(l) {
+  if (!l.fit) return '';
+  const { up, track, down, single } = l.fit, d = dfciClimb(l), rows = [];
+  if (l.prefs.up) rows.push(up < 0.05 ? `Aucune montée de ${l.prefs.min} % ou plus` : `Montées de ${l.prefs.min} % ou plus : ${fr(up, 1)} km, ${pctOf(Math.max(track, d || 0), up)} sur piste${d == null ? '' : `, dont DFCI ${pctOf(d, up)}`}`);
+  if (l.prefs.down) rows.push(down < 0.05 ? 'Presque pas de descente' : `Descentes : ${fr(down, 1)} km, ${pctOf(single, down)} en single`);
+  return rows.join('<br>');
 }
 const townShare = l => (l.town || 0) / l.stats.km;
 const roadShare = l => (l.road || 0) / l.stats.km;      // part de goudron (0 si le calculateur de secours ne la donne pas)
@@ -1324,10 +1346,10 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
       way = mixed;
     }
     const trace = async (shun = []) => {
-      const pts = [start, ...way, start], raw = engine === 'valhalla' ? await withHeights(await routeThrough(type, pts, avoid)) : await brRoute(type, pts, avoid, shun);
+      const pts = [start, ...way, start], raw = engine === 'valhalla' ? await withHeights(await routeThrough(type, pts, avoid)) : await brRoute(type, pts, avoid, shun, [], goal.prefs);
       // Les antennes en aller-retour sont retirées, sauf celles qui suivent un segment apprécié ; la distance perdue est retrouvée en élargissant la boucle.
       const coords = trimSpurs(raw, part => liked.length > 0 && measure(part, liked).like >= 0.2);
-      return { type, knownParts, overlap: overlapOf(coords), ...(engine === 'valhalla' ? {} : wayKinds(coords, start)), ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
+      return { type, knownParts, overlap: overlapOf(coords), ...(engine === 'valhalla' ? {} : { ...wayKinds(coords, start), ...prefFit(coords, goal.prefs) }), ...analyse(coords.map(c => ({ lat: c[0], lon: c[1], ele: c[2] ?? null, t: null }))) };
     };
     let loop;
     try { loop = await trace(); }
@@ -1343,14 +1365,20 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
       // Contournement impossible : la même boucle dans l'autre sens, sauf si elle suit un segment apprécié dans un sens précis.
       if (isBanned(loop) && !liked.length && hits.every(s => markOf(s, false) !== markOf(s, true))) { avoid = before; way = [...way].reverse(); await better(); }
     }
+    // Options de tracé : ce qui monte dans un sens descend dans l'autre. Si la boucle à l'envers les respecte mieux, on la calcule dans ce sens.
+    if (loop.back != null && !liked.length && loop.back < prefMiss(loop) + 0.2) {
+      const keep = way; way = [...way].reverse();
+      try { const other = await trace(); if (prefMiss(other) < prefMiss(loop) && marksOf(other).avoid <= marksOf(loop).avoid && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15) loop = other; else way = keep; }
+      catch (_) { way = keep; }
+    }
     // La boucle traverse un village par ses rues : second calcul en les contournant, gardé s'il y a nettement moins de goudron sans trop changer la longueur.
     if (type !== 'route' && loop.streets && loop.streets.length >= 3) {
       try {
         const other = await trace(loop.streets.slice(0, 40));
-        if (roadShare(other) < roadShare(loop) - 0.03 && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15 && marksOf(other).avoid <= marksOf(loop).avoid) loop = other;
+        if (roadShare(other) < roadShare(loop) - 0.03 && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15 && marksOf(other).avoid <= marksOf(loop).avoid && prefMiss(other) <= prefMiss(loop) + 0.1) loop = other;
       } catch (_) { /* la boucle d'origine reste valable */ }
     }
-    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + (isBanned(loop) ? 10 : 0) + townShare(loop) + loop.overlap * 0.8 + (type === 'route' ? 0 : roadShare(loop) * 0.6);
+    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + (isBanned(loop) ? 10 : 0) + townShare(loop) + loop.overlap * 0.8 + (type === 'route' ? 0 : roadShare(loop) * 0.6) + prefMiss(loop) * 0.4;
     if (miss < bestGap) { best = loop; bestGap = miss; }
     if (gap < (goal.hours ? 0.1 : 0.2) && !isBanned(loop)) break;
     radius *= Math.max(0.4, Math.min(2.5, 1 / ratio));
@@ -1414,7 +1442,7 @@ function distinct(loops) {
 }
 
 function presentLoops(loops, goal) {
-  for (const l of loops) { l.est = goal.est(l.stats); l.hours = goal.hours; l.dir = goal.dir == null ? null : heading(l.pts); }
+  for (const l of loops) { l.est = goal.est(l.stats); l.hours = goal.hours; l.dir = goal.dir == null ? null : heading(l.pts); l.wish = !!goal.prefs; }
   S.loops = loops; S.loopSel = 0; S.loopMsg = ''; progressEnd(); render(true);
 }
 
@@ -1542,7 +1570,9 @@ async function genLoops() {
       : e.status ? 'Aucun chemin trouvé depuis ce point. Placez le départ sur une route ou un chemin, ou changez la distance.' + (e.detail ? ' (Réponse du service : ' + String(e.detail).trim().slice(0, 160) + ')' : '')
       : 'Le service de calcul est injoignable. Vérifiez votre connexion.');
   }
-  const score = l => Math.abs(goal.ratio(l.stats) - 1) + marksScore(l) + dirScore(l, goal.dir) + townShare(l) + l.overlap * 0.8 + (type === 'route' ? 0 : roadShare(l) * 0.6) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
+  // Les pistes DFCI départagent les boucles si la carte de l'IGN répond vite ; sinon, toutes les pistes se valent.
+  if (goal.prefs?.up) await Promise.race([Promise.all(ok.map(l => loadFor(l.pts))), new Promise(r => setTimeout(r, 6000))]).catch(() => {});
+  const score = l => Math.abs(goal.ratio(l.stats) - 1) + prefMiss(l) * 0.5 + marksScore(l) + dirScore(l, goal.dir) + townShare(l) + l.overlap * 0.8 + (type === 'route' ? 0 : roadShare(l) * 0.6) + (!goal.hours && i.dp ? Math.abs((l.stats.dplus || 0) - +i.dp) / +i.dp : 0);
   presentLoops(distinct(towardDir(outside(ok.sort((a, b) => score(a) - score(b))), goal)).slice(0, 3), goal);
 }
 
@@ -1605,7 +1635,7 @@ async function findWay(newVia) {
       let route;
       // Les deux bouts se touchent : il suffit de ne pas faire le détour.
       if (!e.via.length && hav(...ends) < 40) route = [pointAt(e.pts, c, e.a), pointAt(e.pts, c, e.b)];
-      else try { route = await brRoute(e.type, way, avoid, [], block, hard); }
+      else try { route = await brRoute(e.type, way, avoid, [], block, null, hard); }
       catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(e.type, way, [...block, ...avoid, ...hard])); }
       // Un toucher un peu à côté du chemin crée une courte antenne : retirée, sauf si elle dépasse l'imprécision du doigt.
       if (route.length > 2) route = trimSpurs(route, part => cumKm(part).pop() * 1000 > 60 * px);
@@ -1737,6 +1767,11 @@ function loopsHtml() {
       <p><button class="btn block" data-act="pick">${i.start === 'pick' && S.pick ? 'Déplacer le départ sur la carte' : 'Choisir le départ sur la carte'}</button></p>` : ''}
     <div class="field"><label for="i-dir">Direction</label>${sel('data-i="dir"', i.dir, [['', 'Peu importe'], ...DIRS.map(d => [d[0], d[1]])], 'i-dir')}</div>
     ${i.dir === '' ? '' : `<p class="muted small">Depuis ${i.start === 'around' ? 'chaque départ' : 'le départ'}, la boucle va vers ${dirName(+i.dir)} puis revient.</p>`}
+    ${type !== 'vtt' ? '' : `<fieldset class="field prefs"><legend>Options de tracé, dans la mesure du possible</legend>
+      <label class="check"><input type="checkbox" data-i="up"${i.up ? ' checked' : ''}${canPrefer(type) ? '' : ' disabled'}> Privilégier les DFCI en montée</label>
+      ${i.up && canPrefer(type) ? `<label class="small prefs-min" for="i-upmin">Montées à partir de ${sel('data-i="upMin"', String(i.upMin), CLIMBS.map(v => [String(v), v + ' %']), 'i-upmin')} de pente</label>` : ''}
+      <label class="check"><input type="checkbox" data-i="down"${i.down ? ' checked' : ''}${canPrefer(type) ? '' : ' disabled'}> Privilégier les singles en descente</label>
+      ${canPrefer(type) ? '' : '<p class="muted small">Ces options demandent « Mélange » ou « Nouveaux sentiers » dans « Itinéraire ».</p>'}</fieldset>`}
     ${i.start === 'around' ? `<div class="grid2"><div class="field"><label for="i-around">Départ à moins de</label>${sel('data-i="around"', i.around, [['10', '10 km'], ['15', '15 km'], ['25', '25 km'], ['40', '40 km'], ['x', 'Autre distance…']], 'i-around')}</div>
       ${i.around === 'x' ? `<div class="field"><label for="i-aroundkm">Rayon (km)</label><input type="number" id="i-aroundkm" data-i="aroundKm" min="1" max="200" value="${esc(i.aroundKm)}"></div>` : ''}</div>
       <p class="muted small">L'application choisit jusqu'à trois points de départ dans ce rayon (départs de vos sorties, parkings au bord des sentiers) et trace une boucle depuis chacun. Vous vous y rendez ensuite avec le bouton « M'y rendre ».</p>` : ''}
@@ -1747,14 +1782,14 @@ function loopsHtml() {
   </div>
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
-      <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>${kindsHtml(l)}
+      <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>${kindsHtml(l)}${l.fit ? `<span class="sub" data-pref="${n}">${prefHtml(l)}</span>` : ''}
       <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % repris en sens inverse</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
         <span class="dfci" data-dfci="loop" data-n="${n}"></span>${n === S.loopSel ? slopeLegend(l) : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn" data-act="editloop" data-n="${n}">Modifier</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
     <p class="muted small" style="margin-top:8px">Durées sans les pauses, estimées d'après la distance, le dénivelé et votre rythme habituel en ${TYPES[S.loops[0].type].label}.</p>
-    <p class="muted small">${S.loops[0].known ? 'Boucles assemblées à partir de vos propres traces : vérifiez les enchaînements sur la carte avant de partir.' : (S.loopNote ? S.loopNote + ' ' : '') + (S.loopEngine === 'valhalla' ? 'Le serveur de sentiers était injoignable : calcul de secours, plus routier. ' : '') + 'Tracés calculés automatiquement à partir d\'OpenStreetMap : vérifiez sur la carte avant de partir, certains chemins peuvent être privés ou impraticables.'}</p>` : ''}`;
+    <p class="muted small">${S.loops[0].known ? 'Boucles assemblées à partir de vos propres traces : vérifiez les enchaînements sur la carte avant de partir.' : (S.loopNote ? S.loopNote + ' ' : '') + (S.loopEngine === 'valhalla' ? 'Le serveur de sentiers était injoignable : calcul de secours, plus routier' + (S.loops[0].wish ? ' et sans vos options de tracé. ' : '. ') : '') + 'Tracés calculés automatiquement à partir d\'OpenStreetMap : vérifiez sur la carte avant de partir, certains chemins peuvent être privés ou impraticables.'}</p>` : ''}`;
 }
 
 const BIKE_FIELDS = [['brand', 'Marque'], ['model', 'Modèle'], ['year', 'Année'], ['frame', 'Taille du cadre'], ['wheels', 'Roues'], ['tyres', 'Pneus (modèle, section)'],
@@ -2160,7 +2195,7 @@ document.addEventListener('change', async e => {
   if (d.hty != null) { S.htYear = el.value; S.htMax = 20; return render(); }
   if (d.f) { setFilter(d.f, el.value); render(true); if (d.f === 'near' && el.value) locate(true); return; }
   if (d.i === 'start' && el.value === 'pick' && isPhone()) return openPick();
-  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir') render(); return; }
+  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir' || d.i === 'up') render(); return; }
   if (d.flat != null) { S.settings.flat = +el.value; await saveSettings(); return render(); }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }

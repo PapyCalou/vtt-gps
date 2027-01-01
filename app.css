@@ -256,3 +256,10 @@ body.noting #panel .btn.block { padding: 16px; margin-top: 8px; font-size: 17px;
 .voies li span:last-child, .voies li b { text-align: right; font-variant-numeric: tabular-nums; }
 .voies p { margin: 6px 0 0; }
 .v-single { background: #7b2cbf; } .v-dfci { background: #ffd60a; } .v-route { background: #66727d; } .v-autre { background: #a9693a; }
+
+/* Options de tracé d'une boucle */
+.prefs { border: 0; padding: 0; margin-inline: 0; min-width: 0; }
+.prefs legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.prefs .check { min-height: 36px; }
+.prefs-min { display: flex; align-items: center; gap: 8px; margin: 0 0 6px 26px; }
+.prefs-min select { width: auto; }
