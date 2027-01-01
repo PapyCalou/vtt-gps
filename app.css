@@ -240,3 +240,8 @@ body.noting #panel .btn.block { padding: 16px; margin-top: 8px; font-size: 17px;
 .slopes label { display: flex; align-items: center; gap: 6px; }
 .slopes select { width: auto; }
 .slopes p { margin: 0; width: 100%; }
+
+/* Pistes DFCI */
+.dfci { width: 100%; font-size: 13px; margin: 6px 0 0; }
+.dfci i { display: inline-block; width: 16px; height: 8px; margin-right: 6px; background: #ffd60a; border: 1px solid #4a3b00; }
+.leaflet-control-layers-overlays label { font-weight: 600; }

@@ -9,6 +9,7 @@ import { splice } from './edit.js';
 import { parseNote, parseSiri, noteWords, ridesAt, spanAt, votes } from './note.js';
 import { SLOPES, FLAT, grader, slopes } from './slope.js';
 import { arrowsOn } from './arrows.js';
+import { dfciOf, loadFor, load as loadDfci, tilesIn, linesOf } from './dfci.js';
 import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { loadRegions, placeOf } from './regions.js';
 
@@ -283,7 +284,7 @@ function toast(msg) {
 
 /* ---------- Carte ---------- */
 
-let map, trackLayer, arrowLayer, arrowPts, segLine, posMarker, hoverMarker, pickMarker;
+let map, dfciNet, dfciToggle, trackLayer, arrowLayer, arrowPts, segLine, posMarker, hoverMarker, pickMarker;
 const LOOP_COLORS = ['#7b2cbf', '#0077b6', '#c2185b'];
 function initMap() {
   map = L.map('map', { zoomControl: false, renderer: L.canvas({ tolerance: 10 }) }).setView([46.6, 2.4], 6);
@@ -298,7 +299,13 @@ function initMap() {
     'OpenStreetMap': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }),
   };
   (base[S.settings.base] || base['Topographique']).addTo(map);
-  L.control.layers(base, null, { position: 'topright' }).addTo(map);
+  // Pistes DFCI sous les tracés : toutes celles de la carte (au choix, et toujours pendant la modification d'un tracé), et la bande jaune du tracé choisi.
+  for (const [pane, z] of [['dfcinet', 380], ['dfci', 390]]) { const el = map.createPane(pane); el.style.zIndex = z; el.style.pointerEvents = 'none'; }
+  dfciNet = L.layerGroup().addTo(map); dfciToggle = L.layerGroup();
+  if (S.settings.dfci) dfciToggle.addTo(map);
+  L.control.layers(base, { 'Pistes DFCI': dfciToggle }, { position: 'topright' }).addTo(map);
+  const flip = on => e => { if (e.layer !== dfciToggle) return; S.settings.dfci = on; saveSettings(); drawNet(); if (on && map.getZoom() < NET_ZOOM) toast('Zoomez sur la carte pour voir les pistes DFCI.'); };
+  map.on('overlayadd', flip(true)); map.on('overlayremove', flip(false)); map.on('moveend', drawNet);
   map.on('baselayerchange', e => { S.settings.base = e.name; saveSettings(); });
   trackLayer = L.layerGroup().addTo(map);
   map.on('moveend', drawArrows);
@@ -316,6 +323,7 @@ function initMap() {
 // Quand une sortie est choisie ou qu'un parcours est proposé dans Idées, lui seul est tracé : les autres sorties le rendraient illisible.
 function drawTracks(fit) {
   trackLayer.clearLayers(); hoverMarker = segLine = arrowLayer = arrowPts = null;
+  drawNet();
   showPick();
   if (S.picking) return drawPicking(fit);
   if (S.edit) return drawEdit(fit);
@@ -329,7 +337,7 @@ function drawTracks(fit) {
     const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: 0.9 });
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
-    if (isSel) drawSlopes(t, S.segEdit ? [] : marksOf(t).segs.map(s => ({ pts: s.pts, mark: mainMark(s) })));
+    if (isSel) { drawDfci(t); drawSlopes(t, S.segEdit ? [] : marksOf(t).segs.map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
     if (!isSel) trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
     if (isSel) { selLine = line; drawEnds(t); arrowPts = t.pts; drawArrows(); }
   }
@@ -340,7 +348,7 @@ function drawTracks(fit) {
       line.on('click', () => { S.loopSel = i; render(); }); trackLayer.addLayer(line);
     });
     // La boucle choisie passe au-dessus des autres, puis les départs.
-    const cur = S.loops[S.loopSel]; if (cur) { drawSlopes(cur, marksOf(cur).parts); arrowPts = cur.pts; drawArrows(); }
+    const cur = S.loops[S.loopSel]; if (cur) { drawDfci(cur); drawSlopes(cur, marksOf(cur).parts); arrowPts = cur.pts; drawArrows(); }
     S.loops.forEach((lp, i) => trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: i === S.loopSel ? 8 : 6, color: '#fff', weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false })));
     if (fit) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   }
@@ -372,6 +380,49 @@ function drawSlopes(t, marked) {
   for (const p of marked) line(p.pts, { color: MARKS[p.mark]?.color || '#7a8a84', weight: 16, dashArray: p.mark === 'avoid' ? '3 9' : null, lineCap: 'butt' });
   line(t.pts, { color: '#fff', weight: 10 });
   for (const r of s.runs) line(r.pts, { color: SLOPES[r.k].color, weight: 6 });
+}
+
+/* Pistes DFCI */
+const DFCI = { fill: '#ffd60a', edge: '#4a3b00' }, NET_ZOOM = 12;
+const dfciRenderers = {}, dfciLines = new Map();
+const dfciLine = (ll, pane, color, weight) => L.polyline(ll, { pane, renderer: dfciRenderers[pane] ||= L.canvas({ pane }), color, weight, opacity: 1, lineCap: 'butt', interactive: false });
+/** Bande jaune sous les portions du tracé qui suivent une piste DFCI ; les pistes sont demandées à l'IGN la première fois. */
+function drawDfci(t) {
+  const d = dfciOf(t.pts); if (!d) return askDfci(t.pts);
+  for (const [color, weight] of [[DFCI.edge, 24], [DFCI.fill, 20]]) for (const r of d.runs) trackLayer.addLayer(dfciLine(r.pts.map(p => [p[0], p[1]]), 'dfci', color, weight));
+}
+const dfciAsked = new WeakMap();               // tracé -> 'wait' ou heure de l'échec
+async function askDfci(pts) {
+  const was = dfciAsked.get(pts); if (was === 'wait' || Date.now() - (was || 0) < 60000) return;
+  dfciAsked.set(pts, 'wait');
+  const ok = await loadFor(pts); dfciAsked.set(pts, ok ? 0 : Date.now());
+  if (ok) drawTracks(); fillDfci();
+}
+/** Toutes les pistes DFCI de la partie visible. */
+async function drawNet() {
+  dfciNet.clearLayers();
+  if (!(map.hasLayer(dfciToggle) || S.edit) || map.getZoom() < NET_ZOOM) return;
+  const b = map.getBounds(), keys = tilesIn({ s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() });
+  const missing = keys.some(k => !linesOf(k));
+  for (const k of keys) if (linesOf(k)) {
+    if (!dfciLines.has(k)) dfciLines.set(k, [DFCI.edge, DFCI.fill].map(color => dfciLine(linesOf(k), 'dfcinet', color, 3)));
+    dfciLines.get(k).forEach((l, i) => dfciNet.addLayer(l.setStyle({ weight: (map.getZoom() < 14 ? [3.5, 2] : [6, 3])[i] })));      // plus fin de loin, où les pistes se serrent
+  }
+  if (missing && await loadDfci(keys)) drawNet();
+}
+const dfciTarget = el => el.dataset.dfci === 'edit' ? S.edit?.cand || S.edit : el.dataset.dfci === 'loop' ? S.loops?.[el.dataset.n] : S.tracks.find(t => t.id === S.sel);
+/** Remplit les emplacements prévus dans la page, sans la redessiner : les pistes arrivent parfois après elle. */
+function fillDfci() {
+  for (const el of document.querySelectorAll('[data-dfci]')) {
+    const t = dfciTarget(el); if (!t) continue;
+    const d = dfciOf(t.pts); if (!d) askDfci(t.pts);
+    const pct = d && Math.round(d.share * 100);
+    el.innerHTML = d ? (d.km >= 0.1 ? `<i></i>DFCI <b>${fr(d.km, 1)} km</b>, ${pct ? `${pct} %` : 'moins de 1 %'} du tracé` : 'Pas de piste DFCI')
+      : dfciAsked.get(t.pts) === 'wait' ? 'Recherche des pistes DFCI…' : 'Pistes DFCI indisponibles : la carte de l\'IGN ne répond pas.';
+  }
+  const g = $('#dfciband'), d = g && dfciOf(S.tracks.find(t => t.id === S.sel)?.pts || []); if (!d) return;
+  const km = +g.dataset.km, x = v => 38 + Math.min(1, v / km) * 554;
+  g.innerHTML = d.runs.map(r => `<rect x="${x(r.a).toFixed(1)}" y="${g.dataset.y}" width="${Math.max(1, x(r.b) - x(r.a)).toFixed(1)}" height="5" fill="${DFCI.fill}" stroke="${DFCI.edge}" stroke-width=".8"/>`).join('');
 }
 
 // Portion en cours de choix, redessinée pendant le déplacement des curseurs.
@@ -696,7 +747,7 @@ function profileSvg(t) {
   for (let d = 0; d <= km; d += kmStep) ticks += `<text x="${x(d)}" y="${H - 6}" text-anchor="middle">${d}</text>`;
   return `<div class="profile" id="profile"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Profil altimétrique">
     ${[lo, mid, hi].map(e => `<line x1="${l}" x2="${W - r}" y1="${y(e)}" y2="${y(e)}" stroke="var(--line)"/><text x="${l - 5}" y="${y(e) + 4}" text-anchor="end">${Math.round(e)}</text>`).join('')}
-    ${runs}${ticks}<text x="${W - r}" y="11" text-anchor="end">altitude en m, distance en km</text>
+    ${runs}<g id="dfciband" data-km="${km}" data-y="${y(lo)}"></g>${ticks}<text x="${W - r}" y="11" text-anchor="end">altitude en m, distance en km</text>
     <g id="cursor" visibility="hidden"><line y1="${top}" y2="${H - bot}" stroke="var(--ink)"/><text class="tip" y="11"></text></g>
   </svg></div>`;
 }
@@ -803,6 +854,7 @@ function viewDetail(t) {
   </div>
   ${profileSvg(t)}
   ${slopeLegend(t)}
+  <p class="dfci" data-dfci="track"></p>
   <h2>${plan ? 'Retravailler ce parcours' : 'Refaire cette sortie autrement'}</h2>
   <div class="box"><p class="muted small">${plan ? 'Changez une partie du tracé pour passer ailleurs. La distance, le dénivelé et la durée suivent.' : 'Changez une partie du tracé : le résultat devient un nouveau parcours, votre sortie reste intacte.'}</p>
     <button class="btn primary" data-act="edit">Modifier ${plan ? 'le tracé' : 'une copie du tracé'}</button></div>
@@ -1091,7 +1143,7 @@ function wayKinds(coords, start) {
   return { town, road, streets, kinds };
 }
 /** Répartition d'une boucle par type de voie, du plus long au plus court ; vide si le calculateur ne la donne pas. */
-const kindsHtml = l => { const all = Object.values(l.kinds || {}).reduce((n, v) => n + v, 0); return all ? `<span class="sub">${QUALITIES.way.map(([k, label]) => [l.kinds[k] || 0, label]).filter(([v]) => v / all >= 0.01).sort((a, b) => b[0] - a[0]).map(([v, label]) => `${label} ${Math.round(v / all * 100)} %`).join(' · ')}</span>` : ''; };
+const kindsHtml = l => { const all = Object.values(l.kinds || {}).reduce((n, v) => n + v, 0); return all ? `<span class="sub">${QUALITIES.way.map(([k, label]) => [l.kinds[k] || 0, k === 'dfci' ? 'Piste' : label]).filter(([v]) => v / all >= 0.01).sort((a, b) => b[0] - a[0]).map(([v, label]) => `${label} ${Math.round(v / all * 100)} %`).join(' · ')}</span>` : ''; };
 
 // Type de voie d'un segment, demandé une fois à OpenStreetMap par le calculateur d'itinéraires ; proposé, jamais imposé.
 const wayAsked = new Set();
@@ -1476,6 +1528,7 @@ function drawEdit(fit) {
   const e = S.edit, c = cumKm(e.pts), ll = pts => pts.map(p => [p[0], p[1]]), add = l => trackLayer.addLayer(l), color = TYPES[e.type].color;
   const line = (pts, o) => add(L.polyline(ll(pts), { interactive: false, ...o }));
   const dot = (p, label, fill, r = 8) => add(L.circleMarker([p[0], p[1]], { radius: r, color: '#fff', weight: 3, fillColor: fill, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' }));
+  drawDfci(e.cand || e);
   line(e.pts, { color, weight: 5, opacity: 0.9 });
   const part = e.b != null && slice(e.pts, c, e.a, e.b);
   if (part && !e.cand) { line(part, { color: '#fff', weight: 12 }); line(part, { color: '#ffb300', weight: 7 }); }
@@ -1505,6 +1558,7 @@ function viewEdit() {
   <p class="seg-step" role="status">${step}</p>
   ${e.msg ? `<p class="small edit-msg">${esc(e.msg)}</p>` : ''}
   <p class="nums" id="ed-nums">${nums(now)}</p>
+  <p class="dfci" data-dfci="edit"></p>
   ${k ? `<p class="small muted">Partie changée : ${bit(k.old)} avant, ${bit(k.part)} maintenant.</p>
     <div class="row"><button class="btn primary" data-act="editkeep"${e.busy ? ' disabled' : ''}>Garder ce chemin</button><button class="btn" data-act="editother"${e.busy ? ' disabled' : ''}>Autre proposition</button></div>` : ''}
   ${e.b != null && !k ? `<div class="row"><button class="btn primary" data-act="editother"${e.busy ? ' disabled' : ''}>Chercher un autre chemin</button></div>${range('a', 'Début')}${range('b', 'Fin')}` : ''}
@@ -1538,7 +1592,7 @@ function loopsHtml() {
       <span class="ttl">Boucle ${n + 1}</span>${l.from ? `<span class="sub">À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}</span>` : ''}
       <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>${kindsHtml(l)}
       <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % repris en sens inverse</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
-        ${n === S.loopSel ? slopeLegend(l) : ''}
+        <span class="dfci" data-dfci="loop" data-n="${n}"></span>${n === S.loopSel ? slopeLegend(l) : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? 'Affichée sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn" data-act="editloop" data-n="${n}">Modifier</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
@@ -1695,7 +1749,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.32 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune.</p>`;
+  <p class="muted small">VTT-GPS version 3.33 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {
@@ -1710,7 +1764,7 @@ function render(fit) {
   const panel = $('#panel');
   panel.innerHTML = S.note ? viewNote() : S.picking ? viewPick() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.segList ? viewSegments() : viewList();
   if (fit) panel.scrollTop = 0;
-  setTimeout(() => { map.invalidateSize(); drawTracks(fit); if (t && !S.edit) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
+  setTimeout(() => { map.invalidateSize(); drawTracks(fit); fillDfci(); if (t && !S.edit) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
 }
 
 function openTrack(id) { S.queue = S.f.diff === 'none' ? visible().map(t => t.id) : []; S.sel = id; S.segEdit = null; render(true); }
