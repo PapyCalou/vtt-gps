@@ -1,5 +1,5 @@
 import { TYPES, LEVELS, analyse, difficulty, estimate, fmtDur, hav, cumKm, bearing, turn, heading } from './geo.js';
-import { MARKS, QUALITIES, REASONS, reasonLabel, reasonIn, isForbidden, whyOf, signAt, toggleQuality, wayKind, wayLabel, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, pointAt, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
+import { MARKS, QUALITIES, REASONS, reasonLabel, reasonIn, isForbidden, whyOf, signAt, joinPath, toggleQuality, wayKind, wayLabel, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, pointAt, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
 import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
 import { syncNow, askGarmin, garminAnswer } from './sync.js';
@@ -141,6 +141,8 @@ function marksOf(t) {
   const m = measure(t.pts, segsOf(t.type)); marksCache.set(t, { sig, m });
   return m;
 }
+// Segments montrés avec une sortie : ceux qu'elle emprunte, et ceux marqués depuis elle, même prolongés par un chemin jamais pris.
+const shownSegs = t => [...new Set([...marksOf(t).segs, ...segsOf(t.type).filter(s => s.trackId === t.id)])];
 const marksScore = t => { const m = marksOf(t); return markScore(m.like / t.stats.km, m.avoid / t.stats.km); };
 function marksTags(t) {
   const m = marksOf(t), tag = (k, km) => km >= 0.1 ? `<span class="tag mark" style="--mc:var(--${k})">${fr(km, 1)} km ${k === 'like' ? 'privilégiés' : 'interdits'}</span>` : '';
@@ -155,16 +157,56 @@ const BANNED_MSG = 'Les boucles trouvées passaient toutes par un segment interd
 async function saveSegs() { await db.setKV('segs', S.segs); scheduleSync(); }
 
 // Choix d'un segment sur une sortie : a et b en km, `next` indique ce que le prochain toucher sur la carte va placer.
+// ext : chemins jamais pris ajoutés avant le début (a) et après la fin (b), dans le sens du segment ; `add` : côté que le prochain toucher prolonge.
 function segTap(p) {
+  if (S.segEdit.add) return segAddPath(p);
   const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), k = kmNear(t.pts, c, p, e.next === 'b' ? e.a : 0);
-  if (k.d > 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8) * 40) return toast('Touchez plus près du tracé.');
-  if (e.next === 'a') { e.a = k.km; if (e.b <= e.a) e.b = c[c.length - 1]; e.next = 'b'; }
-  else { if (k.km < e.a) [e.a, e.b] = [k.km, e.a]; else e.b = k.km; e.next = 'a'; }
+  if (k.d > 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8) * 40) return toast('Touchez plus près du tracé. Pour un chemin jamais pris, touchez d\'abord « Commencer » ou « Finir sur un autre chemin ».');
+  delete e.ext?.[e.next]; e.joined = '';
+  if (e.next === 'a') { e.a = k.km; if (e.b <= e.a) { e.b = c[c.length - 1]; delete e.ext?.b; } e.next = 'b'; }
+  else { if (k.km < e.a) { [e.a, e.b] = [k.km, e.a]; delete e.ext; } else e.b = k.km; e.next = 'a'; }
   render();
 }
 function segRange() {
   const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel);
-  return slice(t.pts, cumKm(t.pts), e.a, e.b);
+  return [...(e.ext?.a || []).slice(0, -1), ...slice(t.pts, cumKm(t.pts), e.a, e.b), ...(e.ext?.b || []).slice(1)];
+}
+const pathKm = pts => { const c = cumKm(pts); return c[c.length - 1]; };
+
+// Chemin de la carte, du point touché jusqu'à la sortie, ou jusqu'au chemin déjà ajouté de ce côté.
+async function segAddPath(p) {
+  const e = S.segEdit, k = e.add, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), had = e.ext?.[k];
+  if (e.busy) return toast('Calcul en cours, un instant…');
+  // On vise le début ou la fin choisis ; s'ils sont encore aux bouts de la sortie, l'endroit le plus proche du point touché.
+  const part = slice(t.pts, c, e.a, e.b), chosen = k === 'a' ? e.a > 0 : e.b < c[c.length - 1] - 0.02;
+  const from = had ? (k === 'a' ? had[0] : had[had.length - 1]) : pointAt(t.pts, c, chosen ? e[k] : e.a + kmNear(part, cumKm(part), p).km);
+  if (hav(p, from) > 10000) return toast('Ce point est trop loin du segment.');
+  e.busy = true; e.msg = e.joined = ''; render();
+  try {
+    let route;
+    try { route = await brRoute(t.type, [p, from.slice(0, 2)], []); }
+    catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(t.type, [p, from.slice(0, 2)], [])); }
+    if (S.segEdit !== e || e.add !== k) return;
+    const px = 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8);
+    if (hav(p, route[0]) > Math.max(60, 40 * px)) e.msg = 'Aucun chemin connu à cet endroit. Touchez plus près d\'un chemin de la carte.';
+    else if (had) {
+      // Le chemin prolongé repart de son bout, ou du croisement où le nouveau le quitte ; un toucher dessus le raccourcit.
+      const old = k === 'a' ? had : [...had].reverse(), oc = cumKm(old), end = oc[oc.length - 1], j = joinPath(old, oc, 0, end, route);
+      const way = [...j.pts.slice(0, -1), ...slice(old, oc, j.km, end)];
+      e.ext[k] = k === 'a' ? way : way.reverse();
+    } else {
+      const j = joinPath(t.pts, c, e.a, e.b, route);
+      if (!j.pts.length) e.msg = 'Ce point est déjà sur la portion choisie. Touchez l\'autre chemin, là où le segment doit ' + (k === 'a' ? 'commencer.' : 'finir.');
+      else if ((k === 'a' ? e.b - j.km : j.km - e.a) < 0.05) e.msg = `Ce chemin touche ${k === 'a' ? 'la fin' : 'le début'} de la portion choisie. Touchez plutôt « ${SEG_ADD[k === 'a' ? 'b' : 'a']} ».`;
+      else {
+        if (Math.abs(j.km - e[k]) > 0.1) e.joined = `Ce chemin rejoint la sortie au km ${fr(j.km, 1)} : la portion ${k === 'a' ? 'commence' : 'finit'} là.`;
+        (e.was ||= {})[k] = e[k]; e[k] = j.km; (e.ext ||= {})[k] = k === 'a' ? j.pts : j.pts.reverse();
+      }
+    }
+  } catch (err) {
+    if (S.segEdit !== e) return;
+    e.msg = !err.status ? 'Le service de calcul est injoignable. Vérifiez votre connexion.' : err.status === 429 ? 'Le service de calcul est très sollicité. Réessayez dans une minute.' : 'Aucun chemin trouvé par ce point. Essayez plus près d\'un chemin.';
+  } finally { e.busy = false; if (S.segEdit === e) render(); }
 }
 
 /* ---------- Noter ici : avis donné sur place, placé sur la sortie au retour ---------- */
@@ -337,9 +379,9 @@ function drawTracks(fit) {
     const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: 0.9 });
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
-    if (isSel) { if (!S.segEdit) drawDfci(t); drawSlopes(t, S.segEdit ? [] : marksOf(t).segs.map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
+    if (isSel) { if (!S.segEdit) drawDfci(t); drawSlopes(t, S.segEdit ? [] : shownSegs(t).map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
     if (!isSel) trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
-    if (isSel) { selLine = line; drawSigns(S.segEdit ? segsOf(t.type) : marksOf(t).segs); drawEnds(t); arrowPts = t.pts; drawArrows(); }
+    if (isSel) { selLine = line; drawSigns(S.segEdit ? segsOf(t.type) : shownSegs(t)); drawEnds(t); arrowPts = t.pts; drawArrows(); }
   }
   if (showLoops) {
     S.loops.forEach((lp, i) => {
@@ -390,6 +432,8 @@ function drawSlopes(t, marked) {
   if (!s) { for (const p of marked) drawSeg(p.pts, p.mark); return; }
   const line = (pts, o) => trackLayer.addLayer(L.polyline(pts.map(p => [p[0], p[1]]), { opacity: 1, interactive: false, ...o }));
   for (const p of marked) line(p.pts, { color: MARKS[p.mark]?.color || '#7a8a84', weight: 16, dashArray: p.mark === 'avoid' ? '3 9' : null, lineCap: 'butt' });
+  // Le tracé recouvre la partie roulée du segment : il ne reste de ce trait que les chemins jamais pris.
+  for (const p of marked) { line(p.pts, { color: '#fff', weight: 10 }); line(p.pts, { color: MARKS[p.mark]?.color || '#7a8a84', weight: 5, dashArray: '8 8' }); }
   line(t.pts, { color: '#fff', weight: 10 });
   for (const r of s.runs) line(r.pts, { color: SLOPES[r.k].color, weight: 6 });
 }
@@ -443,6 +487,7 @@ function drawSegEdit() {
   const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), ll = segRange().map(p => [p[0], p[1]]), stroke = (pts, color, weight, lineCap = 'round') => L.polyline(pts, { color, weight, lineCap, opacity: 1, interactive: false }), end = (p, label) => L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' });
   const runs = (slopesOf(t)?.runs || [{ k: '', a: 0, b: Infinity }]).map(r => ({ k: r.k, a: Math.max(r.a, e.a), b: Math.min(r.b, e.b) })).filter(r => r.b > r.a)
     .map(r => stroke(slice(t.pts, c, r.a, r.b).map(p => [p[0], p[1]]), SLOPES[r.k]?.color || TYPES[t.type].color, 6));
+  for (const way of Object.values(e.ext || {})) for (const r of way ? slopes(way, S.settings.flat).runs : []) runs.push(stroke(r.pts.map(p => [p[0], p[1]]), SLOPES[r.k].color, 6));
   segLine = L.layerGroup([stroke(ll, '#14231f', 20), stroke(ll, '#ffb300', 17), stroke(ll, '#fff', 9), ...runs, end(ll[0], 'Début'), end(ll[ll.length - 1], 'Fin')]).addTo(trackLayer);
   drawArrows();
 }
@@ -818,22 +863,35 @@ function viewSegments() {
 
 function segInfo() {
   const e = S.segEdit, pts = segRange();
-  return `<b>${fr(e.b - e.a, 1)}</b> km · <b>${fr(climb(pts))}</b> m D+ · <b>${fr(climb([...pts].reverse()))}</b> m D− <span class="muted">(du km ${fr(e.a, 1)} au km ${fr(e.b, 1)})</span>`;
+  return `<b>${fr(pathKm(pts), 1)}</b> km · <b>${fr(climb(pts))}</b> m D+ · <b>${fr(climb([...pts].reverse()))}</b> m D− <span class="muted">(du km ${fr(e.a, 1)} au km ${fr(e.b, 1)}${e.ext?.a || e.ext?.b ? ' de la sortie' : ''})</span>`;
 }
 
 // Avis venus d'une note : ils suivent le sens de la portion tant qu'on n'y a pas touché.
 function segVotes() { const e = S.segEdit, n = e.note && !e.touched && S.notes.find(x => x.id === e.note); if (n?.q) e.v = votes(n.q, segRange()); return e; }
 const segEditWays = () => segVotes() && waysHtml(segRange(), '', (w, n) => S.segEdit.v[n], S.segEdit.why);
 
+// Chemins jamais pris, avant ou après la portion roulée.
+const SEG_ADD = { a: 'Commencer sur un autre chemin', b: 'Finir sur un autre chemin' };
+function segPaths() {
+  const e = S.segEdit, side = { a: 'avant le début', b: 'après la fin' };
+  const help = e.busy ? 'Calcul du chemin…' : e.msg || (e.add && (e.ext?.[e.add] ? 'Touchez plus loin pour prolonger ce chemin, ou « Terminé ».' : `Touchez sur la carte l'autre chemin, là où le segment doit ${e.add === 'a' ? 'commencer' : 'finir'}.`));
+  return `<div class="box"><p class="small">Le segment peut aussi passer par un chemin que vous n'avez jamais pris, s'il touche la portion choisie.</p>
+    ${['a', 'b'].filter(k => e.ext?.[k]).map(k => `<p><b>${fr(pathKm(e.ext[k]), 1)} km</b> de chemin ajouté ${side[k]} <button class="link" data-act="segcut" data-k="${k}">Retirer</button></p>`).join('')}
+    ${e.joined && !e.busy ? `<p>${e.joined}</p>` : ''}
+    ${help ? `<p class="${e.msg && !e.busy ? 'edit-msg' : 'seg-step'}" role="status">${help}</p>` : ''}
+    <div class="row">${['a', 'b'].map(k => `<button class="btn${e.add === k ? ' primary' : ''}" data-act="segadd" data-k="${k}" aria-pressed="${e.add === k}"${e.busy ? ' disabled' : ''}>${e.add === k ? 'Terminé' : SEG_ADD[k]}</button>`).join('')}</div></div>`;
+}
+
 function viewSegEdit(t) {
   const e = S.segEdit, c = cumKm(t.pts), km = c[c.length - 1].toFixed(2);
   return `<button class="back" data-act="segcancel">‹ Annuler</button>
   <h1>Marquer un segment</h1>
-  <p class="seg-step" id="seg-step">Touchez sur la carte <b>${e.next === 'a' ? 'le début' : 'la fin'}</b> du segment.</p>
+  <p class="seg-step" id="seg-step">${e.add ? 'Touchez sur la carte <b>l\'autre chemin</b>.' : `Touchez sur la carte <b>${e.next === 'a' ? 'le début' : 'la fin'}</b> du segment.`}</p>
   ${profileSvg(t)}
   <div class="seg-range"><label for="se-a">Début</label><input type="range" id="se-a" data-se="a" min="0" max="${km}" step="0.02" value="${e.a}"></div>
   <div class="seg-range"><label for="se-b">Fin</label><input type="range" id="se-b" data-se="b" min="0" max="${km}" step="0.02" value="${e.b}"></div>
   <p class="nums" id="seg-info">${segInfo()}</p>
+  <div id="seg-paths">${segPaths()}</div>
   <div id="seg-ways">${segEditWays()}</div>
   <div id="seg-quals">${qualHtml(e.q, '')}</div>
   <div class="field"><label for="se-name">Nom (facultatif)</label><input type="text" id="se-name" data-se="name" value="${esc(e.name)}" placeholder="Ex. : descente du vallon"></div>
@@ -875,7 +933,7 @@ function viewDetail(t) {
     <button class="btn primary" data-act="edit">Modifier ${plan ? 'le tracé' : 'une copie du tracé'}</button></div>
   ${queue ? '' : feel}
   <h2>Segments</h2>
-  ${marksOf(t).segs.length ? `<ul class="cards" style="margin-bottom:8px">${marksOf(t).segs.map(segRow).join('')}</ul>` : ''}
+  ${shownSegs(t).length ? `<ul class="cards" style="margin-bottom:8px">${shownSegs(t).map(segRow).join('')}</ul>` : ''}
   <button class="btn" data-act="segnew">Marquer un segment</button>
   <h2>Envoyer vers le GPS</h2>
   <div class="row"><button class="btn primary" data-act="share">Envoyer vers Garmin / partager</button><button class="btn" data-act="dl">Télécharger le .GPX</button></div>
@@ -1764,7 +1822,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.34 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
+  <p class="muted small">VTT-GPS version 3.35 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée.</p>`;
 }
 
 function render(fit) {
@@ -1844,6 +1902,8 @@ const ACTIONS = {
     next[waysOf(s.pts)[n].back ? 'back' : 'fwd'] = v;
     Object.assign(s, next, { updatedAt: Date.now() }); s.mark = mainMark(s); await saveSegs(); render();
   },
+  segadd: el => { const e = S.segEdit, k = el.dataset.k; e.add = e.add === k ? null : k; e.msg = e.joined = ''; render(); },
+  segcut: el => { const e = S.segEdit; const k = el.dataset.k; delete e.ext[k]; e[k] = k === 'a' ? Math.min(e.was.a, e.b) : Math.max(e.was.b, e.a); e.msg = e.joined = ''; render(); },
   segban: async el => {
     if (!el.dataset.id) { S.segEdit.touched = true; S.segEdit.v = ['avoid', 'avoid']; $('#seg-ways').innerHTML = segEditWays(); return; }
     const s = S.segs.find(x => x.id === el.dataset.id);
@@ -1862,10 +1922,11 @@ const ACTIONS = {
   segopen: el => { S.segOpen = S.segOpen === el.dataset.id ? null : el.dataset.id; render(); },
   segsave: async () => {
     const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), pts = segRange(), now = Date.now();
+    if (e.busy) return toast('Calcul en cours, un instant…');
     if (e.b - e.a < 0.05) return toast('Ce segment est trop court : écartez le début et la fin.');
     if (!e.v[0] && !e.v[1] && e.q.level == null && !e.q.tags.length && !e.q.way) return toast('Donnez un avis ou un qualificatif.');
     const dir = {}; waysOf(pts).forEach((w, n) => { dir[w.back ? 'back' : 'fwd'] = e.v[n]; });
-    const s = { id: uid(), name: e.name.trim() || `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, ...dir, mark: mainMark(dir), ...(isForbidden(dir) ? { why: e.why || '' } : {}), ...e.q, type: t.type, trackId: t.id, pts, km: +(e.b - e.a).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
+    const s = { id: uid(), name: e.name.trim() || `${t.name}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, ...dir, mark: mainMark(dir), ...(isForbidden(dir) ? { why: e.why || '' } : {}), ...e.q, type: t.type, trackId: t.id, pts, km: +pathKm(pts).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now };
     S.segs.push(s); S.segEdit = null; if (e.note) { endNote(e.note); await saveNotes(); } await saveSegs(); guessWay(s); toast('Segment enregistré.'); render(true);
   },
   segshow: el => {
@@ -1984,8 +2045,9 @@ document.addEventListener('click', e => {
 document.addEventListener('input', ev => {
   const k = ev.target.dataset.se, e = S.segEdit; if (!k || !e) return;
   if (k === 'name') { e.name = ev.target.value; return; }
-  e[k] = +ev.target.value;
-  if (e.b < e.a) { const o = k === 'a' ? 'b' : 'a'; e[o] = e[k]; $('#se-' + o).value = e[k]; }
+  e[k] = +ev.target.value; let cut = e.ext?.[k] ? [k] : [];
+  if (e.b < e.a) { const o = k === 'a' ? 'b' : 'a'; e[o] = e[k]; $('#se-' + o).value = e[k]; cut = ['a', 'b']; }
+  if (cut.some(x => e.ext?.[x])) { for (const x of cut) delete e.ext[x]; e.joined = ''; $('#seg-paths').innerHTML = segPaths(); toast('Le chemin ajouté est retiré, car la portion a changé.'); }
   $('#seg-info').innerHTML = segInfo(); $('#seg-ways').innerHTML = segEditWays(); segBand(S.tracks.find(t => t.id === S.sel)); drawSegEdit();
 });
 

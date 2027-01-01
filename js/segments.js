@@ -95,6 +95,20 @@ export function slice(pts, c, a, b) {
   return out;
 }
 
+/**
+ * Raccorde un chemin jamais pris (route, du point touché vers la sortie) à la portion de a à b (km) d'une sortie.
+ * Il s'arrête dès qu'il touche la portion, et ses altitudes sont recalées sur celles de la sortie.
+ * Renvoie { km, pts } : lieu du raccord sur la sortie et chemin, raccord compris ; pts est vide si le point touché est déjà sur la portion.
+ */
+export function joinPath(track, c, a, b, route) {
+  const part = slice(track, c, a, b), pc = cumKm(part);
+  let n = route.length - 1, at = null;
+  for (let i = 0; i < route.length; i++) { const k = kmNear(part, pc, route[i]); if (k.d < 12) { n = i; at = k; break; } }
+  at ||= kmNear(part, pc, route[n]);
+  const end = pointAt(part, pc, at.km), way = route.slice(0, n), known = way.every(p => p[2] != null) && route[n][2] != null;
+  return { km: a + at.km, pts: way.length ? [...way.map(p => [+p[0].toFixed(6), +p[1].toFixed(6), +(known ? p[2] + end[2] - route[n][2] : end[2]).toFixed(1)]), end] : [] };
+}
+
 export function climb(pts) {
   let up = 0, ref = pts[0][2];
   for (const p of pts) { if (p[2] - ref >= 2) { up += p[2] - ref; ref = p[2]; } else if (ref - p[2] >= 2) ref = p[2]; }
