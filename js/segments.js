@@ -121,7 +121,7 @@ export function kmNear(pts, c, p, after = 0) {
 }
 
 /** Points régulièrement espacés de `step` mètres : [lat, lon, direction x, direction y, longueur représentée]. */
-function resample(pts, step) {
+export function resample(pts, step) {
   const out = [];
   for (let i = 1; i < pts.length; i++) {
     const p = pts[i - 1], q = pts[i], d = hav(p, q); if (!d) continue;
