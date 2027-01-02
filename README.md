@@ -1,4 +1,6 @@
-# VTT-GPS
+# Traces & Trail
+
+Nommée VTT-GPS jusqu'à la version 3.60. L'adresse, les dépôts (`vtt-gps`, `vtt-gps-donnees`), la base du navigateur, le cache, le format de sauvegarde et le « creator » des GPX gardent l'ancien nom : les changer ferait perdre les données et les réglages.
 
 Application web personnelle pour gérer des traces GPS de VTT, gravel, route, randonnée, marche, trail et course à pied. Chacun choisit ses sports dans les réglages, avec son propre dépôt de données.
 

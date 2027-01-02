@@ -1,6 +1,6 @@
 {
-  "name": "VTT-GPS",
-  "short_name": "VTT-GPS",
+  "name": "Traces & Trail",
+  "short_name": "Traces",
   "description": "Mes traces GPS de VTT, gravel, route et randonnée",
   "lang": "fr",
   "start_url": "./",

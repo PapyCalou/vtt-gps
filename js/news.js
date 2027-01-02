@@ -7,9 +7,11 @@
 // Simple correction : pas d'entrée, donc aucun écran. Puis lancer : node outils/verifier-nouveautes.mjs
 import { topicsFor } from './help.js';
 
-export const VERSION = '3.60';
+export const VERSION = '3.61';
 
 export const NEWS = [
+  { v: '3.61', date: '2027-01-02', items: [
+    { title: 'Un nouveau nom : Traces & Trail', text: 'L\'application change de nom, rien d\'autre ne bouge : même adresse, mêmes sorties, mêmes réglages. L\'icône déjà installée continue de fonctionner.' }] },
   { v: '3.60', date: '2027-01-02', items: [
     { title: 'Feu vert avant de partir', text: 'Ouvrez un parcours et choisissez le jour et l\'heure : météo, vent, coucher du soleil et, en été, accès aux massifs des Bouches-du-Rhône.', help: 'feuvert' }] },
   { v: '3.59', date: '2027-01-02', items: [

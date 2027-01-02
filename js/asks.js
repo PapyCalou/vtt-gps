@@ -36,14 +36,15 @@ export const hasSecret = (text, token) => !!(token && text.includes(token)) || /
 /** Titre tiré du début du texte. */
 export const titleOf = text => { const s = text.trim().split(/\n|(?<=[.!?])\s/)[0].trim(); return s.length <= 70 ? s.replace(/\.$/, '') : s.slice(0, 68).replace(/\s+\S*$/, '') + '…'; };
 
-/** Messages échangés entre deux personnes : lisibles tels quels, et relus par readShared. */
-export const askText = a => `Demande VTT-GPS n° ${a.ref}\n\n${a.text}\n\n(Page : ${a.page} · version ${a.version} · ${a.device})`;
-export const replyText = a => `Réponse VTT-GPS n° ${a.extRef}\nStatut : ${STATUS[a.status].label}${a.reply ? `\n\n${a.reply}` : ''}`;
+/** Messages échangés entre deux personnes : lisibles tels quels, et relus par readShared, qui accepte aussi l'ancien nom (avant la 3.61). */
+const APP = 'Traces & Trail';
+export const askText = a => `Demande ${APP} n° ${a.ref}\n\n${a.text}\n\n(Page : ${a.page} · version ${a.version} · ${a.device})`;
+export const replyText = a => `Réponse ${APP} n° ${a.extRef}\nStatut : ${STATUS[a.status].label}${a.reply ? `\n\n${a.reply}` : ''}`;
 /** Message collé : { kind: 'ask' | 'reply', … }. Un texte sans en-tête est pris comme une demande. */
 export function readShared(raw) {
-  const s = raw.replace(/\r/g, '').trim(), r = s.match(/Réponse VTT-GPS n° ?(D-\d{8}-\d+)\s+Statut ?: ?(\S+)\s*([\s\S]*)$/);
+  const s = raw.replace(/\r/g, '').trim(), r = s.match(/Réponse (?:Traces & Trail|VTT-GPS) n° ?(D-\d{8}-\d+)\s+Statut ?: ?(\S+)\s*([\s\S]*)$/);
   if (r) { const st = Object.keys(STATUS).find(k => STATUS[k].label.toLowerCase() === r[2].toLowerCase()); return st ? { kind: 'reply', ref: r[1], status: st, reply: r[3].trim().slice(0, MAX) } : null; }
-  const q = s.match(/Demande VTT-GPS n° ?(D-\d{8}-\d+)\s+([\s\S]*?)(?:\n\s*\(Page : (.*?) · version (.*?) · (.*?)\)\s*)?$/);
+  const q = s.match(/Demande (?:Traces & Trail|VTT-GPS) n° ?(D-\d{8}-\d+)\s+([\s\S]*?)(?:\n\s*\(Page : (.*?) · version (.*?) · (.*?)\)\s*)?$/);
   const text = (q ? q[2] : s).trim().slice(0, MAX);
   return text ? { kind: 'ask', extRef: q?.[1] || '', text, page: q?.[3]?.slice(0, 60) || 'non précisée', version: q?.[4]?.slice(0, 10) || '?', device: q?.[5]?.slice(0, 40) || 'non précisé' } : null;
 }

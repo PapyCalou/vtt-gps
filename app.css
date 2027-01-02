@@ -50,7 +50,9 @@ button { cursor: pointer; }
 
 #app { height: 100%; display: flex; flex-direction: column; }
 #tabs { display: flex; align-items: center; gap: 4px; padding: 8px 16px; background: var(--bar); color: var(--white); padding-top: max(8px, env(safe-area-inset-top)); }
-#tabs .brand { font: 700 18px/1 var(--num); letter-spacing: .04em; margin-right: 16px; }
+#tabs .brand { font: 700 18px/1 var(--num); letter-spacing: .04em; margin-right: 16px; white-space: nowrap; }
+#tabs .brand small { display: block; margin-top: 4px; font: 400 13px/1 var(--font); letter-spacing: 0; color: var(--bar-ink); }
+.about b { display: block; font: 700 19px/1.3 var(--num); }
 #tabs button { background: none; border: 0; color: var(--bar-ink); padding: 8px 12px; min-height: var(--tap); border-radius: 10px; font-weight: 600; }
 #tabs button[aria-current="true"] { background: var(--bar-on); color: var(--white); }
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: 430px 1fr; }

@@ -1,5 +1,5 @@
 Profils de calcul d'itinéraires issus du projet BRouter (https://github.com/abrensch/brouter),
 dossier misc/profiles2 (version du 15 décembre 2026, compatible avec le serveur public), sous licence MIT (Copyright (c) 2019 BRouter contributors).
 mtb.brf et gravel.brf reposent sur les profils de Poutnik (https://github.com/poutnikl/Brouter-profiles).
-Modifiés pour VTT-GPS : bateaux interdits, grandes villes évitées, étiquettes inconnues du serveur public retirées.
+Modifiés pour Traces & Trail : bateaux interdits, grandes villes évitées, étiquettes inconnues du serveur public retirées.
 Ils sont envoyés au serveur public brouter.de pour calculer les boucles.
