@@ -17,6 +17,7 @@ import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { KINDS, ZONES, isRun, effort, vamOf, pace, seenMax, zonesOf, guessKind, runTotals } from './run.js';
 import { capacity, askFor, overFit, LEVELS_ASK } from './fit.js';
 import { helpHtml, helpFilter } from './help.js';
+import { VERSION, unseen, newsDialog, newsPage } from './news.js';
 import { loadRegions, placeOf } from './regions.js';
 
 const $ = s => document.querySelector(s);
@@ -2573,7 +2574,7 @@ const GARMIN_LINKS = [
 function viewSettings() {
   const g = S.settings.gh;
   return `<div class="ph"><h1>Réglages</h1></div>
-  <div class="box ask"><p><b>Mode d'emploi</b></p><p class="muted small">Mise en route, usage et exemples pour chaque fonctionnalité.</p><button class="btn" data-act="help" data-v="">Ouvrir l'aide</button></div>
+  <div class="box ask"><p><b>Mode d'emploi</b></p><p class="muted small">Mise en route, usage et exemples pour chaque fonctionnalité.</p><button class="btn" data-act="help" data-v="">Ouvrir l'aide</button> <button class="btn" data-act="help" data-v="news">Nouveautés</button></div>
   <h2>Mes sports</h2>
   <div class="box">${sportsHtml()}
     ${mySports().some(k => TYPES[k].run) ? `<div class="field" style="margin-top:12px"><label for="p-fc">Fréquence cardiaque maximale (bpm)</label><input type="number" id="p-fc" data-fcmax min="120" max="230" value="${S.settings.profil?.fcMax || ''}" placeholder="${seenMax(S.tracks) ? `${seenMax(S.tracks)}, d'après vos sorties` : 'Inconnue'}"></div>
@@ -2601,7 +2602,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.55 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
+  <p class="muted small">VTT-GPS version ${VERSION} · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
 }
 
 // Fiche d'aide de la page affichée ; null là où un toucher de trop ferait perdre une saisie en cours.
@@ -2628,11 +2629,21 @@ function render(fit) {
   for (const b of document.querySelectorAll('#tabs button')) b.setAttribute('aria-current', String(!t && b.dataset.tab === S.tab));
   $('#tabs [data-tab=velos]').hidden = !hasBikes();
   const panel = $('#panel');
-  panel.innerHTML = S.note ? viewNote() : help ? helpHtml(S.help, helpWho()) : S.live ? viewLive() : S.picking ? viewPick() : S.drawing ? viewDraw() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.runOpen ? viewRuns() : S.segList ? viewSegments() : viewList();
+  panel.innerHTML = S.note ? viewNote() : S.help === 'news' && help ? newsPage(helpWho()) : help ? helpHtml(S.help, helpWho()) : S.live ? viewLive() : S.picking ? viewPick() : S.drawing ? viewDraw() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.runOpen ? viewRuns() : S.segList ? viewSegments() : viewList();
   const h1 = panel.querySelector('h1'), v = helpFor(t);
   if (!help && v != null) { const links = panel.querySelector('.live-links'), b = `<button class="${links ? 'link' : 'helpbtn'}" data-act="help" data-v="${v}">Aide</button>`, top = panel.querySelector('.ph h1') || h1; const back = panel.querySelector('.back'); links ? links.insertAdjacentHTML('beforeend', b) : (back || top)?.insertAdjacentHTML('afterend', b); }
   if (fit) panel.scrollTop = 0;
   setTimeout(() => { map.invalidateSize(); drawTracks(fit); fillDfci(); if (help) return; if (t && !S.edit && !S.live) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
+}
+
+// Nouveautés : une fois par appareil, à l'ouverture. Jamais pendant un guidage (elles attendront) ni à une toute première installation.
+async function newsSeen() { if (S.settings.newsSeen === VERSION) return; S.settings.newsSeen = VERSION; await saveSettings().catch(() => {}); }
+function showNews(first) {
+  if (S.live || S.note) return;
+  const items = first ? [] : unseen(S.settings.newsSeen, helpWho());
+  if (!items.length) return newsSeen();
+  const d = $('#news'); d.innerHTML = newsDialog(items, helpWho());
+  d.addEventListener('close', newsSeen, { once: true }); d.showModal(); d.scrollTop = 0;      // le bouton, en bas, prend le focus
 }
 
 function openTrack(id) { S.queue = S.f.diff === 'none' ? visible().map(t => t.id) : []; S.sel = id; S.segEdit = null; render(true); }
@@ -2724,7 +2735,8 @@ livegoal: el => { const b = S.live.block, v = el.dataset.v; if (v === b.goal) re
     if (!shownTypes().includes(S.idea.type)) S.idea.type = '';
     await saveProfil({ sports }); render();
   },
-  help: el => { if (S.help == null) S.helpTop = $('#panel').scrollTop; S.help = el.dataset.v; render(); $('#panel').scrollTop = 0; },
+  newsclose: () => $('#news').close(),
+  help: el => { if ($('#news').open) $('#news').close(); if (S.help == null) S.helpTop = $('#panel').scrollTop; S.help = el.dataset.v; render(); $('#panel').scrollTop = 0; },
   helpclose: () => { S.help = null; render(); $('#panel').scrollTop = S.helpTop || 0; },
   helpgo: el => {
     S.help = null;
@@ -2887,6 +2899,7 @@ livegoal: el => { const b = S.live.block, v = el.dataset.v; if (v === b.goal) re
 };
 
 document.addEventListener('click', e => {
+  if (e.target.id === 'news') return e.target.close();      // toucher à côté de la fenêtre
   const tab = e.target.closest('#tabs button');
   if (tab) {
     // Carte ouverte depuis Idées : on y retrouve les boucles proposées. Depuis une autre rubrique : toutes les sorties.
@@ -2977,6 +2990,7 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
 /* ---------- Démarrage ---------- */
 
 (async function start() {
+  let first = false;
   try {
     S.tracks = await db.allTracks();
     S.bikes = (await db.getKV('bikes')) || [];
@@ -2984,12 +2998,14 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
     S.notes = (await db.getKV('notes')) || [];
     const ht = await db.getKV('ht'); if (ht) { S.ht = ht.list; S.htSha = ht.sha; }
     const s = await db.getKV('settings'); if (s) S.settings = { ...S.settings, ...s, gh: { ...S.settings.gh, ...(s.gh || {}) } };
+    first = !s && !S.tracks.length;
   } catch (e) { toast('Le stockage local est indisponible (navigation privée ?). Vos sorties ne seront pas conservées.'); }
   initMap(); render(true);
   loadRegions().then(() => { if (S.tab === 'sorties' && !S.sel) render(); }).catch(e => console.warn('Contours des régions indisponibles', e));
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   const live = await db.getKV('live').catch(() => null);
   if (live?.pts?.length > 1 && TYPES[live.type] && Date.now() - live.at < KEEP_MS) { liveStart(live, live); toast('Guidage repris.'); }
+  showNews(first);
   if (S.settings.gh.token && navigator.onLine) doSync(true);
   addEventListener('online', scheduleSync);                  // retour du réseau : les notes prises en forêt partent
 })();

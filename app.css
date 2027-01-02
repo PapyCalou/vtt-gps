@@ -316,8 +316,15 @@ body.live #panel .row.live-links { flex-wrap: wrap; gap: 0 12px; }
 .helplist [hidden] { display: none; }
 
 /* Étapes de l'envoi vers Garmin */
-#garmin-send { margin: auto; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); overflow-y: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); padding: 20px; }
-#garmin-send::backdrop { background: #0008; }
-#garmin-send h2 { margin-top: 0; }
+#garmin-send, #news { margin: auto; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); overflow-y: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); padding: 20px; }
+#garmin-send::backdrop, #news::backdrop { background: #0008; }
+#garmin-send h2, #news h2 { margin-top: 0; }
 #garmin-send ol { padding-left: 22px; margin: 12px 0 16px; }
 #garmin-send li { margin-bottom: 8px; }
+
+/* Nouveautés */
+#news ul, .news ul { list-style: none; margin: 0; padding: 0; }
+#news li, .news li { padding: 12px 0; border-top: 1px solid var(--line); }
+#news li:first-child, .news li:first-child { border-top: 0; padding-top: 0; }
+.news li:last-child { padding-bottom: 0; }
+#news li p, .news li p { margin: 4px 0 0; line-height: 1.45; }
