@@ -299,6 +299,19 @@ export const TOPICS = [
     steps: ['Fermez complètement l\'application, puis rouvrez-la avec du réseau : la dernière version arrive.', 'Si quelque chose d\'important a changé, un écran s\'affiche une seule fois. Touchez « J\'ai compris », ou à côté de la fenêtre.', 'Pour relire les nouveautés, ouvrez « Réglages » et touchez « Nouveautés ».'],
     ex: [['J\'ai fermé l\'écran trop vite.', 'Dans « Réglages », touchez « Nouveautés » : tout y est, du plus récent au plus ancien.'], ['On me parle d\'une fonction que je ne trouve pas.', 'Cherchez-la dans « Nouveautés », puis touchez « Comment faire ».']],
     tips: ['Seul ce qui concerne vos sports est affiché.', 'L\'écran s\'affiche une fois sur chaque appareil. Les petites corrections ne sont pas annoncées.'] },
+  { id: 'demandes', g: 'more', title: 'Proposer une amélioration', why: 'Noter une idée ou un défaut au moment où vous y pensez, puis suivre ce qui en est fait.', go: ['Ouvrir les réglages', 'reglages'],
+    all: [['L\'ampoule', 'En haut de chaque page, et en bas à gauche de la carte. La page, la version et l\'appareil sont ajoutés.'],
+      ['« Soumise »', 'Enregistrée, pas encore étudiée.'],
+      ['« Chiffrée »', 'Étudiée : la réponse dit ce que cela demande. La décision reste à prendre.'],
+      ['« Retenue »', 'Acceptée, à faire.'],
+      ['« Faite »', 'Disponible dans l\'application.'],
+      ['« Refusée »', 'Elle ne sera pas faite ; la réponse dit pourquoi.'],
+      ['« Envoyer à Papy »', 'Si l\'application est à un proche : prépare un message avec la demande.'],
+      ['« Ajouter un message reçu »', 'Colle une demande, ou une réponse, reçue par message.'],
+      ['« Envoyer la réponse »', 'Pour une demande reçue : renvoie le statut et la réponse à son auteur.']],
+    steps: ['Touchez l\'ampoule, puis écrivez, ou touchez le micro du clavier et parlez.', 'Touchez « Enregistrer ». La demande reçoit un numéro.', 'Pour la suivre, ouvrez « Réglages » et touchez « Voir mes demandes ».'],
+    ex: [['Un bouton est trop petit avec mes gants.', 'Touchez l\'ampoule sur cette page et dites-le : la page est notée toute seule.'], ['Mon fils m\'envoie une idée par message.', 'Copiez son message entier, ouvrez « Voir mes demandes », puis touchez « Ajouter un message reçu ».']],
+    tips: ['N\'écrivez jamais de clé ni de mot de passe dans une demande.', 'Sans réseau, la demande est gardée et part à la prochaine synchronisation.'] },
   { id: 'souci', g: 'more', title: 'Quelque chose ne marche pas', why: 'Les problèmes courants et leur solution.', go: ['Ouvrir les réglages', 'reglages'],
     ex: [['Ma sortie n\'arrive pas.', 'Vérifiez dans l\'ordre : elle est dans Garmin Connect, son sport est choisi dans « Mes sports », puis touchez « Récupérer mes sorties Garmin » et lisez le message.'],
       ['La synchronisation échoue.', 'Vérifiez le réseau, puis le compte, le dépôt et la clé. Une clé expirée doit être remplacée sur GitHub.'],
@@ -322,7 +335,7 @@ export const topicsFor = who => TOPICS.filter(t => !t.only || who[t.only]);
 export function helpHtml(id, who) {
   const t = topicsFor(who).find(x => x.id === id);
   if (!t) return `<button class="back" data-act="helpclose">‹ Retour</button><div class="ph"><h1>Aide</h1></div>
-    <p class="muted">Tout ce que l'application sait faire, avant, pendant et après une sortie. Le bouton « Aide » en haut de chaque page ouvre directement la bonne fiche.</p>
+    <p class="muted">Tout ce que l'application sait faire, avant, pendant et après une sortie. Le bouton « Aide » en haut de chaque page ouvre directement la bonne fiche ; l'ampoule sert à proposer une amélioration.</p>
     <div class="field"><label for="help-q">Chercher dans l'aide</label><input type="search" id="help-q" placeholder="Ex. : montre, boucle, privé"></div>
     <p class="muted" id="help-none" hidden>Rien trouvé. Essayez un mot plus simple.</p>
     ${GROUPS.map(([g, title]) => `<section><h2>${title}</h2><div class="box helplist">${topicsFor(who).filter(x => x.g === g).map(x => `<button data-act="help" data-v="${x.id}"${x.memo ? ' class="memo"' : ''}><b>${esc(x.title)}</b><span>${esc(x.why)}${x.only ? ` <i class="tag">${SPORT[x.only]}</i>` : ''}</span></button>`).join('')}</div></section>`).join('')}`;

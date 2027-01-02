@@ -1,13 +1,14 @@
 // Pente d'un tracé : découpage en montées, descentes et plat, dans le sens de la marche.
 // La pente est mesurée sur une centaine de mètres : point par point, le bruit de l'altimètre donnerait des couleurs au hasard.
 
+import { C } from './charte.js';
 import { cumKm } from './geo.js';
 import { slice } from './segments.js';
 
 export const SLOPES = {
-  up:   { label: 'Montée',   color: '#d62828' },
-  flat: { label: 'Plat',     color: '#2f9e44' },
-  down: { label: 'Descente', color: '#1864c7' },
+  up:   { label: 'Montée',   color: C.up },
+  flat: { label: 'Plat',     color: C.flat },
+  down: { label: 'Descente', color: C.down },
 };
 /** En dessous de cette pente (%), en montée comme en descente, c'est du plat ; modifiable par Papy. */
 export const FLAT = 3;

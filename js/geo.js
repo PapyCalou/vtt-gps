@@ -1,21 +1,23 @@
 // Calculs géographiques : distance, dénivelé, simplification, difficulté, durée.
 
+import { C } from './charte.js';
+
 export const TYPES = {
-  vtt:    { label: 'VTT',       color: '#d9480f', flat: 19,  climb: 900,  bike: true },
-  gravel: { label: 'Gravel',    color: '#9a6a00', flat: 24,  climb: 1000, bike: true },
-  route:  { label: 'Route',     color: '#1c6dd0', flat: 28,  climb: 1100, bike: true },
-  rando:  { label: 'Randonnée', color: '#2b8a3e', flat: 4.5, climb: 500,  bike: false },
-  marche: { label: 'Marche',    color: '#5f3dc4', flat: 5.2, climb: 500,  bike: false, town: true },
-  trail:  { label: 'Trail',     color: '#0b7285', flat: 10,  climb: 900,  bike: false, run: true },
-  course: { label: 'Course à pied', color: '#b5179e', flat: 10.5, climb: 1000, bike: false, run: true, town: true },      // town : ville, pistes cyclables et goudron acceptés
+  vtt:    { label: 'VTT',       color: C.vtt, flat: 19,  climb: 900,  bike: true },
+  gravel: { label: 'Gravel',    color: C.gravel, flat: 24,  climb: 1000, bike: true },
+  route:  { label: 'Route',     color: C.route, flat: 28,  climb: 1100, bike: true },
+  rando:  { label: 'Randonnée', color: C.rando, flat: 4.5, climb: 500,  bike: false },
+  marche: { label: 'Marche',    color: C.marche, flat: 5.2, climb: 500,  bike: false, town: true },
+  trail:  { label: 'Trail',     color: C.trail, flat: 10,  climb: 900,  bike: false, run: true },
+  course: { label: 'Course à pied', color: C.course, flat: 10.5, climb: 1000, bike: false, run: true, town: true },      // town : ville, pistes cyclables et goudron acceptés
 };
 
 export const LEVELS = [
-  { label: 'Très facile',    color: '#0b7285' },
-  { label: 'Facile',         color: '#2b8a3e' },
-  { label: 'Modérée',        color: '#1c6dd0' },
-  { label: 'Difficile',      color: '#d62828' },
-  { label: 'Très difficile', color: '#1b1b1b' },
+  { label: 'Très facile',    color: C.lv0 },
+  { label: 'Facile',         color: C.lv1 },
+  { label: 'Modérée',        color: C.lv2 },
+  { label: 'Difficile',      color: C.lv3 },
+  { label: 'Très difficile', color: C.lv4 },
 ];
 
 const R = 6371000, rad = Math.PI / 180;
