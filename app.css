@@ -95,7 +95,7 @@ p { margin: 0 0 8px; }
 .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 
 .filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-bottom: 12px; }
-select, input[type=text], input[type=number], input[type=date], input[type=password], textarea { width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 38px; }
+select, input[type=text], input[type=number], input[type=search], input[type=date], input[type=password], textarea { width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 38px; }
 textarea { min-height: 72px; resize: vertical; }
 label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 3px; }
 .field { margin-bottom: 10px; }
@@ -290,3 +290,27 @@ body.live .row .link { padding: 8px 14px 0 0; min-height: 40px; }
 .seg3.live-goal button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
 .seg3.live-goal button:disabled { opacity: .4; }
 body.live #panel .row.live-links { flex-wrap: wrap; gap: 0 12px; }
+
+/* Aide */
+.helpbtn { border: 1px solid var(--accent); background: none; color: var(--accent); border-radius: 999px; min-height: 36px; padding: 4px 14px; font-size: 13px; font-weight: 700; }
+.helpbtn { flex: none; }
+.back + .helpbtn { float: right; }
+#panel > h1 + .helpbtn { float: right; margin: -33px 0 4px 8px; position: relative; min-height: 32px; }
+#panel > h1:has(+ .helpbtn) { padding-right: 76px; }
+.help ol, .help ul { margin: 0; padding-left: 22px; }
+.help li { padding: 4px 0; line-height: 1.45; }
+.help .box p { margin: 0 0 4px; line-height: 1.45; }
+.helplist { padding: 0 12px; }
+.helplist button { display: block; width: 100%; padding: 12px 0; border: 0; border-top: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; }
+.helplist button:first-child { border-top: 0; }
+.helplist span { display: block; font-size: 13px; color: var(--muted); }
+.helplist button::after { content: '›'; float: right; margin-top: -1.3em; color: var(--muted); }
+.helplist button > * { padding-right: 20px; }
+.helplist button b { display: block; }
+.helplist .memo b { color: var(--accent); }
+.helplist .tag { font-style: normal; white-space: nowrap; }
+.help dl { margin: 0; line-height: 1.45; }
+.help dt { margin-top: 10px; }
+.help dt:first-child { margin-top: 0; }
+.help dd { margin: 0; color: var(--muted); }
+.helplist [hidden] { display: none; }
