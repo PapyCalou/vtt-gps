@@ -1,0 +1,82 @@
+name: Sorties Garmin
+
+# Récupère vos sorties Garmin Connect et les range dans ce dépôt privé, pour l'application VTT-GPS.
+# Guide : https://papycalou.github.io/vtt-gps/kit/
+on:
+  schedule:
+    - cron: '41 4-22/3 * * *'   # toutes les 3 heures, de 4 h 41 à 22 h 41 (UTC)
+  push:                         # bouton « Récupérer mes sorties Garmin » de l'application
+    branches: [main]
+    paths: ['garmin/demande.json']
+  workflow_dispatch:
+    inputs:
+      depuis:
+        description: "Reprendre l'historique depuis cette date (AAAA-MM-JJ). Vide : passage normal."
+        required: false
+      maximum:
+        description: "Nombre maximal de sorties ajoutées"
+        required: false
+        default: '40'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: garmin
+
+env:
+  KIT: https://raw.githubusercontent.com/PapyCalou/vtt-gps/gh-pages/kit
+
+jobs:
+  recuperer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Vérifier que le dépôt est privé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" != "true" ]; then
+            echo "::error::Ce dépôt n'est pas privé : vos traces seraient visibles de tous. Passez-le en privé (Settings, tout en bas)."
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prendre la dernière version du script
+        run: |
+          mkdir -p outils
+          t=$(mktemp -d)
+          if curl -fsSL --retry 3 "$KIT/garmin_sync.py" -o "$t/s.py" && curl -fsSL --retry 3 "$KIT/outils.txt" -o "$t/o.txt" \
+            && python -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), "s", "exec")' "$t/s.py"; then
+            cp "$t/s.py" outils/garmin_sync.py
+            cp "$t/o.txt" outils/outils.txt
+          else
+            echo "::warning::Nouvelle version indisponible : le script déjà présent est utilisé."
+          fi
+          [ -f CLAUDE.md ] || curl -fsSL --retry 3 "$KIT/CLAUDE.md" -o CLAUDE.md || rm -f CLAUDE.md
+          test -f outils/garmin_sync.py
+          pip install --quiet -r outils/outils.txt
+      - name: Récupérer les sorties
+        id: garmin
+        env:
+          GARMIN_PERSONAL_API_KEY: ${{ secrets.GARMIN_PERSONAL_API_KEY }}
+          DEPUIS: ${{ inputs.depuis }}
+          MAXIMUM: ${{ inputs.maximum }}
+        run: python outils/garmin_sync.py
+        continue-on-error: true
+      - name: Enregistrer dans le dépôt
+        run: |
+          git config user.name "Récupération Garmin"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Rien de nouveau."; exit 0; fi
+          git commit -q -m "Sorties Garmin : mise à jour automatique"
+          git pull -q --rebase origin "$GITHUB_REF_NAME" || { git rebase --abort; git pull -q --no-rebase -X ours origin "$GITHUB_REF_NAME"; }
+          git push -q origin "HEAD:$GITHUB_REF_NAME"
+      - name: Signaler un échec
+        if: steps.garmin.outcome == 'failure'
+        run: |
+          echo "::error::La récupération a échoué. La raison est dans garmin/journal.md."
+          exit 1

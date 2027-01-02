@@ -18,6 +18,7 @@ const cached = req => caches.match(req, { ignoreSearch: true }).then(r => r || c
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  if (url.pathname.includes('/kit/')) return;      // guide d'installation : page à part, jamais remplacée par l'application
   if (Date.now() < weakUntil) return e.respondWith(cached(e.request));
   const net =
     // « no-cache » : toujours revalider auprès du serveur, pour qu'une mise à jour apparaisse dès le premier rechargement.
