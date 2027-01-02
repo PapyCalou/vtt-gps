@@ -6,9 +6,10 @@ const CLASH = 20;                    // deux passages dans le même sens : une s
 
 /**
  * xy : tracé en pixels [[x, y]], dans le sens roulé ; box : partie visible { x0, y0, x1, y1 }.
+ * focus (facultatif) : endroit du tracé, de 0 à 1, qui a toujours sa flèche, comme le milieu d'une partie courte.
  * Renvoie [{ x, y, ux, uy }] : position et direction (vecteur unité) de chaque flèche.
  */
-export function arrowsOn(xy, box) {
+export function arrowsOn(xy, box, focus = null) {
   const s = [0]; for (let i = 1; i < xy.length; i++) s.push(s[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
   const end = s[s.length - 1], out = []; if (!(end > 2 * REACH)) return out;
   const at = d => {
@@ -28,9 +29,10 @@ export function arrowsOn(xy, box) {
     }
     return false;
   };
-  const n = Math.max(1, Math.round(end / GAP));
-  for (let k = 0; k < n; k++) {
-    const d = (k + 0.5) * end / n; let [x, y] = at(d);
+  const n = Math.max(1, Math.round(end / GAP)), F = focus == null ? null : focus * end;
+  const places = Array.from({ length: n }, (_, k) => (k + 0.5) * end / n).filter(d => F == null || Math.abs(d - F) > GAP / 2);
+  for (const d of F == null ? places : [F, ...places]) {
+    let [x, y] = at(d);
     if (x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1) continue;
     const p = at(Math.max(0, d - REACH)), q = at(Math.min(end, d + REACH)), l = Math.hypot(q[0] - p[0], q[1] - p[1]);
     if (l < REACH) continue;                                  // demi-tour serré : la direction ne voudrait rien dire

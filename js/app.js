@@ -611,7 +611,7 @@ function drawLive(fit) {
   if (liveLine && l.stage !== 'go') { liveLine.remove(); liveLine = null; }
   if (l.stage === 'find') { if (l.pos) map.setView(l.pos, 15); return; }
   if (l.stage === 'pick') {
-    if (!l.alone) { drawDfci(l); line(l.pts, { color: C.white, weight: 9 }); line(l.pts, { color: TYPES[l.type].color, weight: 5 }); }
+    if (!l.alone) { drawDfci(l); line(l.pts, { color: C.white, weight: 9 }); line(l.pts, { color: TYPES[l.type].color, weight: 5 }); arrowPts = l.pts; drawArrows(); }
     if (l.dest) trackLayer.addLayer(L.circleMarker(l.dest.p, { radius: 11, color: C.white, weight: 3, fillColor: LOOP_COLORS[0], fillOpacity: 1, interactive: false }).bindTooltip('Rendez-vous', { permanent: true, direction: 'top', offset: [0, -10], className: 'endtip' }));
     if (fit && l.pos) { const q = L.latLng(l.pos[0], l.pos[1]).toBounds(4000); if (l.dest) q.extend(l.dest.p); map.fitBounds(q, { padding: [10, 10] }); }
     return;
@@ -678,7 +678,7 @@ function toast(msg) {
 
 /* ---------- Carte ---------- */
 
-let map, dfciNet, dfciToggle, trackLayer, arrowLayer, arrowPts, segLine, posMarker, hoverMarker, pickMarker;
+let map, dfciNet, dfciToggle, trackLayer, arrowLayer, arrowPts, arrowFocus, arrowDots, segLine, posMarker, hoverMarker, pickMarker;
 const LOOP_COLORS = [C.plan, C.plan2, C.plan3];
 function initMap() {
   map = L.map('map', { zoomControl: false, renderer: L.canvas({ tolerance: 10 }) }).setView([46.6, 2.4], 6);
@@ -728,7 +728,7 @@ function drawNotes() {
 
 // Quand une sortie est choisie ou qu'un parcours est proposé dans Idées, lui seul est tracé : les autres sorties le rendraient illisible.
 function drawTracks(fit) {
-  trackLayer.clearLayers(); hoverMarker = segLine = arrowLayer = arrowPts = null;
+  trackLayer.clearLayers(); hoverMarker = segLine = arrowLayer = arrowPts = arrowFocus = arrowDots = null;
   drawNet();
   showPick(); drawBareBtn(false);
   if (S.live) return drawLive(fit);
@@ -874,7 +874,8 @@ function drawArrows() {
   if (!arrowPts) return;
   const z = map.getZoom(), b = map.getPixelBounds(), xy = arrowPts.map(p => { const q = map.project([p[0], p[1]], z); return [q.x, q.y]; });
   const tri = ({ x, y, ux, uy }) => [[10, 0], [-7, 7], [-3, 0], [-7, -7]].map(([f, r]) => map.unproject([x + ux * f - uy * r, y + uy * f + ux * r], z));
-  arrowLayer = L.layerGroup(arrowsOn(xy, { x0: b.min.x, y0: b.min.y, x1: b.max.x, y1: b.max.y })
+  const dots = (arrowDots || []).map(p => map.project([p[0], p[1]], z));
+  arrowLayer = L.layerGroup(arrowsOn(xy, { x0: b.min.x, y0: b.min.y, x1: b.max.x, y1: b.max.y }, arrowFocus).filter(a => !dots.some(q => Math.hypot(q.x - a.x, q.y - a.y) < 14))      // les points posés sur le tracé restent visibles
     .map(a => L.polygon(tri(a), { color: C.white, weight: 2, fillColor: C.ink, fillOpacity: 1, interactive: false, smoothFactor: 0 }))).addTo(trackLayer);
 }
 // Départ et arrivée nommés sur le tracé choisi ; sous les points, car « Début » et « Fin » d'un segment s'écrivent au-dessus.
@@ -2495,6 +2496,10 @@ function drawEdit(fit) {
     line(e.cand.old, { color: C.white, weight: 7 }); line(e.cand.old, { color: C.old, weight: 4, dashArray: '4 8' });
     line(e.cand.part, { color: C.white, weight: 11 }); line(e.cand.part, { color: C.plan, weight: 6 });
   }
+  // Le sens du tracé tel qu'il serait gardé : il suit le nouveau chemin, et la partie choisie a toujours sa flèche, même courte.
+  arrowPts = (e.cand || e).pts; arrowDots = [...(e.a == null ? [e.pts[0]] : [pointAt(e.pts, c, e.a)]), ...(e.b != null ? [pointAt(e.pts, c, e.b)] : []), ...e.via];
+  if (part) { const all = pathKm(arrowPts), from = e.cand ? e.cand.a : e.a, len = pathKm(e.cand ? e.cand.part : part); arrowFocus = (from + len / 2) / all; }
+  drawArrows();
   drawSigns(segsOf(e.type));
   if (e.a == null) dot(e.pts[0], 'Départ', color, 7);
   else dot(pointAt(e.pts, c, e.a), 'Début', C.ink);
