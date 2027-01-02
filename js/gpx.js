@@ -5,7 +5,8 @@ function guessType(text) {
   if (!s) return null;
   if (/mountain|mtb|vtt|enduro/.test(s)) return 'vtt';
   if (/gravel/.test(s)) return 'gravel';
-  if (/hik|walk|rando|marche|trek|trail_run|running/.test(s)) return 'rando';
+  if (/trail_?run|\btrail\b|running/.test(s)) return 'trail';
+  if (/hik|walk|rando|marche|trek/.test(s)) return 'rando';
   if (/road|route|cycl|ride|biking|velo|vélo/.test(s)) return 'route';
   return null;
 }
@@ -15,10 +16,10 @@ function readPoints(nodes) {
   for (const n of nodes) {
     const lat = parseFloat(n.getAttribute('lat')), lon = parseFloat(n.getAttribute('lon'));
     if (!isFinite(lat) || !isFinite(lon)) continue;
-    const e = n.getElementsByTagName('ele')[0], t = n.getElementsByTagName('time')[0];
+    const e = n.getElementsByTagName('ele')[0], t = n.getElementsByTagName('time')[0], h = n.getElementsByTagNameNS('*', 'hr')[0];
     const ele = e ? parseFloat(e.textContent) : NaN;
     const ts = t ? Date.parse(t.textContent) : NaN;
-    out.push({ lat, lon, ele: isFinite(ele) ? ele : null, t: isFinite(ts) ? ts / 1000 : null });
+    out.push({ lat, lon, ele: isFinite(ele) ? ele : null, t: isFinite(ts) ? ts / 1000 : null, hr: h ? +h.textContent || null : null });
   }
   return out;
 }

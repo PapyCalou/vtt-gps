@@ -5,6 +5,7 @@ export const TYPES = {
   gravel: { label: 'Gravel',    color: '#9a6a00', flat: 24,  climb: 1000, bike: true },
   route:  { label: 'Route',     color: '#1c6dd0', flat: 28,  climb: 1100, bike: true },
   rando:  { label: 'Randonnée', color: '#2b8a3e', flat: 4.5, climb: 500,  bike: false },
+  trail:  { label: 'Trail',     color: '#0b7285', flat: 10,  climb: 900,  bike: false, run: true },
 };
 
 export const LEVELS = [
@@ -67,9 +68,10 @@ function simplifyIdx(raw, tol) {
 
 /**
  * Analyse une trace brute [{lat, lon, ele, t}] (ele en m ou null, t en secondes ou null).
+ * slow : vitesse en m/s sous laquelle on est à l'arrêt (plus basse en course, où l'on grimpe parfois à 2 km/h).
  * Renvoie { pts: [[lat, lon, ele]], stats }.
  */
-export function analyse(raw) {
+export function analyse(raw, slow = 0.5) {
   const n = raw.length;
   const hasEle = raw.some(p => p.ele != null);
   // Altitudes : combler les trous puis lisser sur 7 points.
@@ -86,7 +88,7 @@ export function analyse(raw) {
     const d = hav([raw[i - 1].lat, raw[i - 1].lon], [raw[i].lat, raw[i].lon]);
     cum[i] = cum[i - 1] + d;
     const t0 = raw[i - 1].t, t1 = raw[i].t;
-    if (t0 != null && t1 != null) { const dt = t1 - t0; if (dt > 0 && dt <= 60 && d / dt > 0.5) mov += dt; }
+    if (t0 != null && t1 != null) { const dt = t1 - t0; if (dt > 0 && dt <= 60 && d / dt > slow) mov += dt; }
   }
   // Dénivelé avec seuil de 2 m pour ignorer le bruit du GPS.
   let up = 0, dn = 0, ref = sm[0];

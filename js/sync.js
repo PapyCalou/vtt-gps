@@ -69,7 +69,7 @@ async function putMany(cfg, files, message) {
 }
 
 /**
- * L = { tracks, bikes, bikesAt, defaults, tombs, segs, notes, htSha, first (jamais synchronisé), setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs), setNotes(notes) }
+ * L = { tracks, bikes, bikesAt, defaults, tombs, segs, notes, profil (sports choisis, ou rien), htSha, first (jamais synchronisé), setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs), setNotes(notes), setProfil(profil) }
  * Renvoie { down, up, del, segs } (segs : des segments ont été reçus).
  */
 export async function syncNow(cfg, L) {
@@ -131,6 +131,11 @@ export async function syncNow(cfg, L) {
   const nf = await gh(cfg, 'GET', 'notes.json'), rn = nf ? JSON.parse(b64d(nf.content)).notes || [] : [], mn = mergeSegments(rn, L.notes);
   if (stamp(mn) !== stamp(L.notes)) { await L.setNotes(rn); out.notes = true; }
   if (stamp(mn) !== stamp(rn)) await put(cfg, 'notes.json', { v: 1, notes: mn }, nf && nf.sha, 'Notes prises sur place');
+
+  // Sports choisis : le choix le plus récent l'emporte, et un appareil neuf reprend celui de GitHub. La récupération Garmin lit aussi ce fichier.
+  const pf = await gh(cfg, 'GET', 'profil.json'), rp = pf && JSON.parse(b64d(pf.content)), at = p => p?.updatedAt || 0;
+  if (rp && (L.first ? at(rp) !== at(L.profil) : at(rp) > at(L.profil))) { await L.setProfil(rp); out.profil = true; }
+  else if (at(L.profil) > at(rp)) await put(cfg, 'profil.json', L.profil, pf && pf.sha, 'Sports choisis');
 
   // 6. Séances de home trainer : écrites par la récupération Garmin, seulement lues ici.
   const hf = await gh(cfg, 'GET', 'seances.json');

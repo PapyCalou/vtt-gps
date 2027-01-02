@@ -262,3 +262,12 @@ body.noting #panel .btn.block { padding: 16px; margin-top: 8px; font-size: 17px;
 .viapt { display: grid; place-items: center; border-radius: 50%; background: #7b2cbf; color: #fff; border: 2px solid #fff; box-shadow: 0 1px 4px #0006; font: 700 14px/1 system-ui, sans-serif; }
 .viapt.small { font-size: 11px; }
 .draw-tools { margin-bottom: 8px; }
+
+/* Sports choisis, type de séance, zones cardiaques */
+.sports, .kinds { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.sports .chip, .kinds .chip { min-height: 40px; }
+.zones > div { display: grid; grid-template-columns: 9.5em 1fr 3em 5em; gap: 8px; align-items: center; font-size: 13px; padding: 3px 0; }
+.zones i { height: 12px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.zones u { display: block; height: 100%; background: var(--accent); }
+.zones b { text-align: right; font-variant-numeric: tabular-nums; }
+#tabs button[hidden] { display: none; }
