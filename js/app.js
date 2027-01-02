@@ -15,6 +15,7 @@ import { ZONE_MIN, ZONE_MAX, AREA_MAX, outline, areaKm2, zoneAround, zoneQuery, 
 import { locateOn, offState, ahead, around, plansAt, joinCost, joinSpots, bestJoin, sideWord, OFF, LEN, WIDE, ON_PLAN, KEEP_MS } from './live.js';
 import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { KINDS, ZONES, isRun, effort, vamOf, pace, seenMax, zonesOf, guessKind, runTotals } from './run.js';
+import { capacity, askFor, overFit, LEVELS_ASK } from './fit.js';
 import { loadRegions, placeOf } from './regions.js';
 
 const $ = s => document.querySelector(s);
@@ -34,7 +35,7 @@ const S = {
   settings: { defaults: {}, gh: { owner: '', repo: '', token: '' }, tombs: {}, bikesAt: 0, lastSync: null, base: 'Topographique', flat: FLAT },
   tab: 'sorties', sel: null, queue: [], editBike: null, newBikeType: 'vtt', bikeAll: false, pos: null, syncMsg: '',
   f: { ...NO_FILTER, sort: 'date' },
-  idea: { how: 'loop', zone: [], vias: [], back: true, ordered: false, extend: true, type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '', up: false, upMin: 10, down: false }, ideaRes: null, ideaFavs: null, loopFavs: null,
+  idea: { fit: 'usual', how: 'loop', zone: [], vias: [], back: true, ordered: false, extend: true, type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '', up: false, upMin: 10, down: false }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null, picking: null, drawing: null,
   notes: [], note: null, bareOnce: false,
   edit: null, pType: '', mapOf: 'sorties', live: null,
@@ -70,16 +71,19 @@ function personal() {
   const timed = S.tracks.filter(t => t.stats.mov), factors = {};
   // En course, la forme change vite : seules les deux dernières années comptent, s'il y a assez de sorties.
   const two = new Date(Date.now() - 730 * 864e5).toISOString().slice(0, 10), lately = ts => { const a = ts.filter(t => (t.date || '') >= two); return a.length >= 5 ? a : ts; };
-  const ofType = type => { const a = timed.filter(t => t.type === type); return TYPES[type].run ? lately(a) : a; };
-  for (const type in TYPES) factors[type] = mid(ofType(type).map(t => t.stats.mov / estimate(type, t.stats.km, t.stats.dplus))) ?? 1;
-  // Sortie habituelle à vélo, en marchant ou en courant : celle du milieu sur les douze derniers mois, ou sur tout l'historique s'il y en a moins de dix.
+  // Moins de trois sorties dans une course : l'autre course renseigne sur le rythme.
+  const ofType = type => { const a = timed.filter(t => t.type === type); return !TYPES[type].run ? a : lately(a.length >= 3 ? a : timed.filter(t => TYPES[t.type].run)); };
+  for (const type in TYPES) factors[type] = mid(ofType(type).map(t => t.stats.mov / estimate(t.type, t.stats.km, t.stats.dplus))) ?? 1;
+  // Sortie habituelle à vélo ou en marchant : celle du milieu sur les douze derniers mois, ou sur tout l'historique s'il y en a moins de dix.
   const since = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10), usual = {};
-  for (const k of ['velo', 'marche', 'course']) {
+  for (const k of ['velo', 'marche']) {
     const all = timed.filter(t => family(t.type) === k), recent = all.filter(t => (t.date || '') >= since);
-    usual[k] = mid((recent.length >= 10 ? recent : all).map(t => estimate(t.type, t.stats.km, t.stats.dplus, factors[t.type]))) ?? (k === 'course' ? 1.25 : 2.5) * 3600;
+    usual[k] = mid((recent.length >= 10 ? recent : all).map(t => estimate(t.type, t.stats.km, t.stats.dplus, factors[t.type]))) ?? 2.5 * 3600;
   }
-  return (refs = { factors, usual, fcMax: new Map() });
+  usual.course = capacity(timed, 'trail').sec;       // en courant : les capacités du moment (js/fit.js)
+  return (refs = { factors, usual, fcMax: new Map(), caps: {} });
 }
+const capOf = type => personal().caps[type] ||= capacity(S.tracks, type);
 const factor = type => personal().factors[type];
 const calcLevel = (type, st) => difficulty(estimate(type, st.km, st.dplus, factor(type)), personal().usual[family(type)]);
 const durOf = t => t.stats.mov ?? estimate(t.type, t.stats.km, t.stats.dplus, factor(t.type));
@@ -1392,6 +1396,7 @@ function viewDetail(t) {
 }
 
 function viewIdeas() {
+  fillAsk();
   const i = S.idea, res = S.ideaRes;
   return `<div class="ph"><h1>Trouve-moi une sortie</h1></div>
   <p class="muted">Indiquez le temps dont vous disposez ou la distance voulue : l'application cherche dans vos sorties et vos parcours ceux qui s'en approchent le plus.</p>
@@ -1418,16 +1423,38 @@ const ideaType = () => S.idea.type || mainType();
 const wantsDp = () => S.idea.mode === 'km' || !!TYPES[ideaType()].run;
 const dpField = () => `<div class="field"><label for="i-dp">Dénivelé (m, facultatif)</label><input type="number" id="i-dp" data-i="dp" min="0" max="6000" step="50" value="${esc(S.idea.dp)}"></div>`;
 
-// Repères tirés de l'historique, pour choisir un parcours à sa mesure.
+// Demande réglée d'avance sur les capacités (i.fit : easy, usual, long), jusqu'à ce que la personne écrive ses propres valeurs (i.fit vide).
+function fillAsk() {
+  const i = S.idea, type = ideaType(); if (!i.fit) return;
+  if (!TYPES[type].run) { if (i.fitted) Object.assign(i, { dur: 2, km: 30, dp: '', fitted: false }); return; }
+  Object.assign(i, askValues(type, i.fit), { fitted: true });
+}
+function askValues(type, level) {
+  const a = askFor(capOf(type), level), T = TYPES[type], h = Math.max(0.5, Math.floor(a.sec / 900 + 0.3) / 4), dp = Math.round(Math.min(a.dp, a.dp * h * 3600 / a.sec) / 50) * 50;
+  // En course à pied, pas de dénivelé imposé : celui du quartier convient.
+  return { dur: h, dp: type === 'trail' && dp ? dp : '', km: Math.max(2, Math.round((h / factor(type) - dp / T.climb) * T.flat)) };
+}
+const asked = type => { const i = S.idea; return { sec: i.mode === 'dur' ? +i.dur * 3600 : estimate(type, +i.km, +i.dp || 0, factor(type)), dp: wantsDp() ? +i.dp || 0 : 0 }; };
+// Dépassement d'un parcours proposé. Ce que la personne demande elle-même n'est pas compté contre lui : elle est prévenue au moment de la demande.
+function beyond(type, sec, dp) {
+  if (!TYPES[type].run) return 0;
+  const c = capOf(type), a = asked(type);
+  return overFit({ max: Math.max(c.max, a.sec * 1.1), dpMax: Math.max(c.dpMax, a.dp * 1.1) }, sec, dp);
+}
+const beyondTag = (type, sec, dp) => TYPES[type].run && overFit(capOf(type), sec, dp) > 0.05 ? '<span class="tag">⚠︎ au-dessus de vos sorties récentes</span>' : '';
+
+// Choix à la mesure de la personne, et ce sur quoi ils reposent.
 function runHint() {
   const i = S.idea, type = ideaType(); if (!TYPES[type].run) return '';
-  const ago = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10), mid = a => a.sort((x, y) => x - y)[a.length >> 1];
-  const ts = rides().filter(t => t.type === type && t.stats.mov && (t.date || '') >= ago(365));
-  if (ts.length < 3) return `<p class="muted small">Les durées sont des moyennes générales : elles s'ajusteront à votre rythme après trois sorties ${TYPES[type].label} chronométrées.</p>`;
-  const k = runTotals(ts), last = ts.filter(t => t.date >= ago(90)), top = last.length ? last.reduce((a, t) => t.stats.mov > a.stats.mov ? t : a) : null;
-  const ask = i.mode === 'dur' ? +i.dur * 3600 : estimate(type, +i.km, +i.dp || 0, factor(type));
-  return `<p class="muted small">Vos repères sur 12 mois : sortie habituelle de ${fmtDur(mid(ts.map(t => t.stats.mov)))}, ${fr(mid(ts.map(t => t.stats.km)), 1)} km et ${fr(mid(ts.map(t => t.stats.dplus || 0)))} m D+${k.vam ? `, ${fr(k.vam)} m/h en montée` : ''}.${top ? ` La plus longue depuis 3 mois : ${fmtDur(top.stats.mov)}, ${fr(top.stats.km, 1)} km.` : ''}</p>
-    ${top && ask > top.stats.mov * 1.3 ? `<p class="small edit-msg">Votre demande (environ ${fmtDur(ask)}) dépasse nettement votre plus longue sortie récente. Mieux vaut augmenter par étapes.</p>` : ''}`;
+  const c = capOf(type), a = asked(type), name = TYPES[type].label.toLowerCase();
+  const chip = k => { const v = askValues(type, k); return `<button class="chip${i.fit === k ? ' on' : ''}" aria-pressed="${i.fit === k}" data-act="askfit" data-v="${k}">${LEVELS_ASK[k]} : ${i.mode === 'dur' ? fmtDur(v.dur * 3600) : `${v.km} km`}${v.dp ? `, ${fr(v.dp)} m D+` : ''}</button>`; };
+  const why = c.state === 'new' ? 'Pas encore assez de sorties pour vous connaître : ces propositions sont prudentes et les durées sont des moyennes. Elles s\'ajusteront après trois sorties chronométrées. Si vous courez déjà régulièrement, indiquez vos propres valeurs.'
+    : c.state === 'back' ? `${c.n ? `Seulement ${c.n} sortie${c.n > 1 ? 's' : ''} en courant` : 'Aucune sortie en courant'} depuis 3 mois : ces propositions sont réduites pour une reprise.`
+    : `D'après vos ${c.n} sorties en courant des 3 derniers mois. Parmi les plus grosses : ${fmtDur(c.long)}${c.high ? ` et ${fr(c.high)} m D+` : ''}.`;
+  const long = a.sec > c.max * 1.02, high = a.dp > c.dpMax * 1.02;
+  return `<div class="field"><span class="muted small">À votre mesure (${name})</span><div class="chips">${Object.keys(LEVELS_ASK).map(chip).join('')}</div></div>
+    <p class="muted small">${why}</p>
+    ${long || high ? `<p class="small edit-msg">Votre demande (environ ${fmtDur(a.sec)}${a.dp ? `, ${fr(a.dp)} m D+` : ''}) dépasse nettement ${c.state === 'new' ? 'une première sortie prudente' : 'ce que vous faites en ce moment'}. Restez plutôt sous ${[long && fmtDur(Math.floor(c.max / 300) * 300), high && `${fr(Math.floor(c.dpMax / 10) * 10)} m D+`].filter(Boolean).join(' et ')}, puis augmentez par étapes.</p>` : ''}`;
 }
 
 // Classe des sorties selon leur écart avec la demande (temps, ou distance et dénivelé).
@@ -1437,7 +1464,7 @@ function rankIdeas(list) {
     const gk = t.stats.km - +i.km, gd = i.dp && wantsDp() ? (t.stats.dplus || 0) - +i.dp : 0;
     if (i.mode === 'dur') { const d = durOf(t); return { t, s: Math.abs(d / 3600 - +i.dur) / +i.dur + (gd ? Math.abs(gd) / +i.dp : 0), why: gapTag(d, +i.dur) + (i.dp && wantsDp() ? `, ${gd >= 0 ? '+' : '−'} ${fr(Math.abs(gd))} m` : '') }; }
     return { t, s: Math.abs(gk) / +i.km + (i.dp ? Math.abs(gd) / +i.dp : 0), why: `${gk >= 0 ? '+' : '−'} ${fr(Math.abs(gk), 1)} km${i.dp ? `, ${gd >= 0 ? '+' : '−'} ${fr(Math.abs(gd))} m` : ''}` };
-  }).sort((a, b) => a.s - b.s);
+  }).map(r => ({ ...r, s: r.s + beyond(r.t.type, durOf(r.t), r.t.stats.dplus) })).sort((a, b) => a.s - b.s);
 }
 // Trois favoris au plus, sans ceux qui s'écartent de plus de moitié de la demande.
 const favIdeas = ranked => ranked.filter(r => r.t.fav && r.s <= 0.5).slice(0, 3);
@@ -1449,7 +1476,7 @@ function favsForLoops() {
   const km = i.start === 'pos' ? 15 : +(i.around === 'x' ? i.aroundKm : i.around);
   return { km, list: favIdeas(rankIdeas(S.tracks.filter(t => t.type === (i.type || mainType()) && fromMe(t) <= km && (i.dir === '' || offDir(t, +i.dir) <= DIR_MAX)))) };
 }
-const ideaCards = res => `<ul class="cards">${res.map(r => cardHtml(r.t, `<span class="tag">${r.why}</span>${marksTags(r.t)}`)).join('')}</ul>`;
+const ideaCards = res => `<ul class="cards">${res.map(r => cardHtml(r.t, `<span class="tag">${r.why}</span>${beyondTag(r.t.type, durOf(r.t), r.t.stats.dplus)}${marksTags(r.t)}`)).join('')}</ul>`;
 function loopFavsHtml() {
   const f = S.loopFavs; if (!f) return '';
   return `<h2>Vos favoris au départ de votre position</h2>${f.list.length ? ideaCards(f.list)
@@ -1515,7 +1542,8 @@ function loopGoal(type, start) {
   const km = hours && dp && TYPES[type].run ? (hours / f - dp / TYPES[type].climb) * TYPES[type].flat : hours ? hours * 3600 / (est({ km: 100, dplus: 100 * climb }) / 100) : +i.km;
   return { hours, km, dp, steep: !!(dp && TYPES[type].run), town: !!TYPES[type].town, dir: i.dir === '' ? null : +i.dir, prefs: prefsOf(type), est, ratio: st => hours ? est(st) / 3600 / hours : st.km / km };
 }
-const dpGap = (l, goal) => goal.dp ? Math.abs((l.stats.dplus || 0) - goal.dp) / goal.dp : 0;
+// Écart avec le dénivelé voulu, plus ce qui dépasse les capacités de la personne en courant.
+const dpGap = (l, goal) => (goal.dp ? Math.abs((l.stats.dplus || 0) - goal.dp) / goal.dp : 0) + beyond(l.type, goal.est(l.stats), l.stats.dplus);
 const offGoal = (l, goal) => Math.abs(goal.ratio(l.stats) - 1) + dpGap(l, goal) * 0.7;
 const gapTag = (sec, hours) => { const gap = sec / 3600 - hours; return Math.abs(gap) < 0.1 ? 'pile dans le temps' : `${gap > 0 ? '+' : '−'} ${fmtDur(Math.abs(gap) * 3600)}`; };
 
@@ -1818,7 +1846,7 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
         if (roadShare(other) < roadShare(loop) - 0.03 && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15 && marksOf(other).avoid <= marksOf(loop).avoid && prefMiss(other) <= prefMiss(loop) + 0.1) loop = other;
       } catch (_) { /* la boucle d'origine reste valable */ }
     }
-    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + (isBanned(loop) ? 10 : 0) + townShare(loop) + loop.overlap * 0.8 + roadCost(loop) + prefMiss(loop) * 0.4 + (goal.steep ? dpGap(loop, goal) * 0.7 : 0);
+    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + (isBanned(loop) ? 10 : 0) + townShare(loop) + loop.overlap * 0.8 + roadCost(loop) + prefMiss(loop) * 0.4 + dpGap(loop, goal) * (goal.steep || TYPES[type].run ? 0.7 : 0);
     if (miss < bestGap) { best = loop; bestGap = miss; }
     if (gap < (goal.hours ? 0.1 : 0.2) && !isBanned(loop) && !(goal.steep && dpGap(loop, goal) > 0.15)) break;
     if (up > 20 && loop.stats.dplus) rise = Math.max(1, Math.min(6, loop.stats.dplus / up));
@@ -2334,7 +2362,7 @@ function loopsHtml() {
   ${S.loops ? `<ul class="cards">${S.loops.map((l, n) => `<li><div class="card" style="--tc:${LOOP_COLORS[n]}">
       <span class="ttl">${loopWord(l)} ${n + 1}</span>${l.from ? `<span class="sub">${l.fromKm == null ? 'Départ : ' + esc(l.from).replace(/^départ de /, '') : `À ${fr(l.fromKm, 1)} km de vous · ${esc(l.from)}`}</span>` : ''}
       <span class="nums"><span><b>${fr(l.stats.km, 1)}</b> km</span><span><b>${fr(l.stats.dplus)}</b> m D+</span><span><b>${fmtDur(l.est)}</b></span></span>${TYPES[l.type].town ? (l.soft == null ? '' : `<span class="sub">${Math.round(l.soft / l.stats.km * 100)} % sur pistes cyclables, chemins, voies piétonnes ou trottoirs</span>`) : kindsHtml(l)}${l.fit ? `<span class="sub" data-pref="${n}">${prefHtml(l)}</span>` : ''}
-      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${l.dpWish ? `<span class="tag">${Math.abs(l.stats.dplus - l.dpWish) < l.dpWish * 0.05 ? 'dénivelé voulu' : `${l.stats.dplus > l.dpWish ? '+' : '−'} ${fr(Math.abs(l.stats.dplus - l.dpWish))} m D+`}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % repris en sens inverse</span>` : ''}${l.crossed ? `<span class="tag">${plural(l.crossed, 'croisement')}</span>` : ''}${l.ridden >= 0.01 ? `<span class="tag">${Math.round(l.ridden * 100)} % déjà ${TYPES[l.type].bike ? 'roulé' : 'parcouru'}</span>` : ''}${l.out >= 0.1 ? `<span class="tag">${fr(l.out, 1)} km hors de la zone</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 && !TYPES[l.type].town ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
+      <span class="foot"><span class="pill" style="--lc:${LEVELS[calcLevel(l.type, l.stats)].color}">${LEVELS[calcLevel(l.type, l.stats)].label}</span>${l.hours ? `<span class="tag">${gapTag(l.est, l.hours)}</span>` : ''}${beyondTag(l.type, l.est, l.stats.dplus)}${l.dpWish ? `<span class="tag">${Math.abs(l.stats.dplus - l.dpWish) < l.dpWish * 0.05 ? 'dénivelé voulu' : `${l.stats.dplus > l.dpWish ? '+' : '−'} ${fr(Math.abs(l.stats.dplus - l.dpWish))} m D+`}</span>` : ''}${l.dir != null ? `<span class="tag">Vers ${dirName(l.dir)}</span>` : ''}${l.road != null && l.type !== 'route' ? `<span class="tag">${Math.round(roadShare(l) * 100)} % de goudron</span>` : ''}${l.overlap > 0.08 ? `<span class="tag">${Math.round(l.overlap * 100)} % repris en sens inverse</span>` : ''}${l.crossed ? `<span class="tag">${plural(l.crossed, 'croisement')}</span>` : ''}${l.ridden >= 0.01 ? `<span class="tag">${Math.round(l.ridden * 100)} % déjà ${TYPES[l.type].bike ? 'roulé' : 'parcouru'}</span>` : ''}${l.out >= 0.1 ? `<span class="tag">${fr(l.out, 1)} km hors de la zone</span>` : ''}${l.knownParts ? `<span class="tag">${l.knownParts} tronçon${l.knownParts > 1 ? 's' : ''} connu${l.knownParts > 1 ? 's' : ''}</span>` : ''}${l.town >= 1 && !TYPES[l.type].town ? `<span class="tag">${fr(l.town)} km en ville</span>` : ''}${marksTags(l)}
         <span class="dfci" data-dfci="loop" data-n="${n}"></span>${n === S.loopSel ? slopeLegend(l) : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? (l.how ? 'Affiché' : 'Affichée') + ' sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn" data-act="editloop" data-n="${n}">Modifier</button>
@@ -2644,7 +2672,8 @@ livegoal: el => { const b = S.live.block, v = el.dataset.v; if (v === b.goal) re
     if (!shownTypes().includes(S.idea.type)) S.idea.type = '';
     await saveProfil({ sports }); render();
   },
-  sportsok: async () => { if (TYPES[mainType()].run) Object.assign(S.idea, { dur: 1, km: 10 }); await saveProfil({ seen: true }); render(true); },
+  askfit: el => { S.idea.fit = el.dataset.v; render(); },
+  sportsok: async () => { await saveProfil({ seen: true }); render(true); },
   kind: async el => { const t = S.tracks.find(x => x.id === el.dataset.id), v = el.dataset.v; t.kind = t.kind === v ? null : v; await saveTrack(t); render(); },
   runs: () => { S.runOpen = true; render(true); },
   runback: () => { S.runOpen = false; render(true); },
@@ -2848,6 +2877,8 @@ document.addEventListener('change', async e => {
   if (d.f) { setFilter(d.f, el.value); render(true); if (d.f === 'near' && el.value) locate(true); return; }
   if (d.i === 'start' && el.value === 'pick' && isPhone()) return openPick();
   if (d.i === 'how') { S.idea.how = el.value; S.idea.start = el.value === 'loop' ? 'pos' : 'auto'; S.loops = null; S.loopMsg = ''; render(); return; }
+  // Valeur écrite par la personne : le dénivelé rempli d'avance ne s'impose plus.
+  if (/^(dur|km|dp)$/.test(d.i) && TYPES[ideaType()].run) { if (S.idea.fit && d.i !== 'dp') S.idea.dp = ''; S.idea.fit = ''; }
   if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir' || d.i === 'up' || d.i === 'extend' || (TYPES[ideaType()].run && /^(dur|km|dp)$/.test(d.i))) render(); return; }
   if (d.flat != null) { S.settings.flat = +el.value; await saveSettings(); return render(); }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
@@ -2894,7 +2925,6 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
     const ht = await db.getKV('ht'); if (ht) { S.ht = ht.list; S.htSha = ht.sha; }
     const s = await db.getKV('settings'); if (s) S.settings = { ...S.settings, ...s, gh: { ...S.settings.gh, ...(s.gh || {}) } };
   } catch (e) { toast('Le stockage local est indisponible (navigation privée ?). Vos sorties ne seront pas conservées.'); }
-  if (TYPES[mainType()].run) Object.assign(S.idea, { dur: 1, km: 10 });
   initMap(); render(true);
   loadRegions().then(() => { if (S.tab === 'sorties' && !S.sel) render(); }).catch(e => console.warn('Contours des régions indisponibles', e));
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
