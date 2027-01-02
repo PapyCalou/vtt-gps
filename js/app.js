@@ -2196,27 +2196,31 @@ async function saveLoop(n) {
 /* S.edit = { from, name, type, pts, stats, a, b, via, cand, tried, undo, busy, msg, run }
    from : { id } d'un tracé enregistré ou { loop } d'une boucle proposée ; a et b : portion à changer (km) ; via : points par où passer ;
    cand : nouveau chemin proposé, pas encore gardé ; tried : chemins déjà proposés, pour en chercher un autre ; undo : états précédents ;
-   run : numéro du calcul en cours, pour ignorer la réponse d'un calcul abandonné. */
+   run : numéro du calcul en cours, pour ignorer la réponse d'un calcul abandonné ;
+   rate : on donne un avis sur le passage choisi ; alts : autres passages du tracé au même endroit (km) ;
+   said : avis donné, { id du segment, was : le segment avant cet avis ou null } ; ban : segment que le tracé doit quitter. */
 function openEdit(from, t, name) {
   S.edit = { from, name, type: t.type, pts: t.pts, stats: t.stats, undo: [], run: 0, ...noPart() };
   render(true);
 }
-const noPart = () => ({ a: null, b: null, via: [], cand: null, tried: [], busy: false, msg: '' });
-const resetPart = e => { e.run++; Object.assign(e, noPart()); };
+const noPart = () => ({ a: null, b: null, via: [], cand: null, tried: [], busy: false, msg: '', rate: false, alts: [], said: null, ban: null });
+const resetPart = e => { dropBlank(e); e.run++; Object.assign(e, noPart()); };
 const editOwn = e => !!e.from.id && plans().some(t => t.id === e.from.id);      // un parcours mémorisé se modifie sur place, le reste donne un nouveau parcours
 
 function closeEdit(force) {
   const e = S.edit;
   if (!force && e.undo.length && !confirm('Quitter sans enregistrer vos modifications ?')) return false;
-  e.run++; S.edit = null; return true;
+  dropBlank(e); e.run++; S.edit = null; return true;
 }
 
+const farTap = p => 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8) * 40;      // 40 pixels à l'écran, en mètres
 function editTap(p) {
   const e = S.edit, c = cumKm(e.pts);
   if (e.busy) return toast('Calcul en cours, un instant…');
+  if (e.rate) return rateTap(p);
   if (e.b != null) { if (e.via.length >= 8) return toast('Huit points de passage au plus.'); e.via.push(p); e.tried = []; return findWay(true); }
   const k = kmNear(e.pts, c, p, e.a ?? 0);
-  if (k.d > 40075016 * Math.cos(p[0] * Math.PI / 180) / 2 ** (map.getZoom() + 8) * 40) return toast('Touchez plus près du tracé.');
+  if (k.d > farTap(p)) return toast('Touchez plus près du tracé.');
   if (e.a == null) { e.a = k.km; e.msg = ''; return render(); }
   if (Math.abs(k.km - e.a) < 0.05) return toast('Choisissez un point plus éloigné du début.');
   [e.a, e.b] = [Math.min(e.a, k.km), Math.max(e.a, k.km)];
@@ -2224,11 +2228,16 @@ function editTap(p) {
 }
 
 // Calcule un chemin entre les deux bouts de la portion. Sans point de passage, l'ancien chemin est contourné, comme les propositions déjà vues.
+// Après un avis (e.ban), seul le sentier refusé est contourné ; si le détour est mauvais, la portion refaite s'élargit (WIDER, en km).
+const WIDER = [0.06, 0.6, 1.5, 4];       // le dernier, seulement si rien d'autre ne convient
 async function findWay(newVia) {
-  const e = S.edit, run = ++e.run, c = cumKm(e.pts), ends = [e.a, e.b].map(k => pointAt(e.pts, c, k).slice(0, 2)), way = [ends[0], ...e.via, ends[1]];
+  const e = S.edit, run = ++e.run, c = cumKm(e.pts), end = c[c.length - 1], ban = e.ban && S.segs.find(s => s.id === e.ban && isForbidden(s));
+  let ends, way, a, b;
+  const span = (x, y) => { a = x; b = y; ends = [a, b].map(k => pointAt(e.pts, c, k).slice(0, 2)); way = [ends[0], ...e.via, ends[1]]; };
+  span(e.a, e.b);
   const asSeg = pts => { const pc = cumKm(pts), km = pc[pc.length - 1], cut = Math.min(0.1, km / 4), mid = slice(pts, pc, cut, km - cut); return { pts: mid, km: km - 2 * cut }; };
-  const marked = bansNear(e.type, way);
-  const block = [...(e.via.length ? [] : [slice(e.pts, c, e.a, e.b)]), ...e.tried].map(asSeg);
+  const marked = [...new Set([...bansNear(e.type, way), ...(ban ? [ban] : [])])];
+  const block = [...(e.via.length || ban ? [] : [slice(e.pts, c, e.a, e.b)]), ...e.tried].map(asSeg);
   const px = 40075016 * Math.cos(ends[0][0] * Math.PI / 180) / 2 ** (map.getZoom() + 8);      // mètres par pixel à l'écran
   e.busy = true; e.msg = ''; render();
   const failed = err => !err.status ? 'Le service de calcul est injoignable. Vérifiez votre connexion.'
@@ -2238,29 +2247,51 @@ async function findWay(newVia) {
     const ask = async (avoid, hard = []) => {
       let route;
       // Les deux bouts se touchent : il suffit de ne pas faire le détour.
-      if (!e.via.length && hav(...ends) < 40) route = [pointAt(e.pts, c, e.a), pointAt(e.pts, c, e.b)];
+      if (!e.via.length && hav(...ends) < 40) route = [pointAt(e.pts, c, a), pointAt(e.pts, c, b)];
       else try { route = await brRoute(e.type, way, avoid, [], block, null, hard); }
       catch (err) { if (err.status) throw err; route = await withHeights(await routeThrough(e.type, way, [...block, ...avoid, ...hard])); }
       // Un toucher un peu à côté du chemin crée une courte antenne : retirée, sauf si elle dépasse l'imprécision du doigt.
       if (route.length > 2) route = trimSpurs(route, part => cumKm(part).pop() * 1000 > 60 * px);
-      const cand = splice(e, e.a, e.b, route);
+      const cand = splice(e, a, b, route);
       return { route, cand, bans: newBans(e, cand) };
     };
     // Un chemin interdit n'est jamais proposé : on recalcule en barrant les segments interdits qu'il prend ; sinon, rien n'est proposé.
-    const far = r => Math.max(...e.via.map(p => Math.min(...r.map(q => hav(p, q)))), 0), hits = new Set();
-    let got = await ask(marked);
-    for (let n = 0; n < 2 && got.bans.length && e.run === run; n++) {
-      const before = hits.size; for (const s of got.bans) hits.add(s);
-      if (hits.size === before) break;
-      try { got = await ask(marked.filter(s => !hits.has(s)), [...hits]); }
-      catch (err) { if (!err.status || err.status === 429) throw err; break; }      // aucun passage sans lui : on garde le constat
-    }
-    // Point posé sur un sentier interdit : une fois celui-ci barré, le chemin ne peut plus y passer.
-    if (!got.bans.length && hits.size && far(got.route) > 60) got.bans = [...hits];
+    const far = r => Math.max(...e.via.map(p => Math.min(...r.map(q => hav(p, q)))), 0);
+    const search = async () => {
+      const hits = new Set(); let got = await ask(marked);
+      for (let n = 0; n < 2 && got.bans.length && e.run === run; n++) {
+        const before = hits.size; for (const s of got.bans) hits.add(s);
+        if (hits.size === before) break;
+        try { got = await ask(marked.filter(s => !hits.has(s)), [...hits]); }
+        catch (err) { if (!err.status || err.status === 429) throw err; break; }      // aucun passage sans lui : on garde le constat
+      }
+      // Point posé sur un sentier interdit : une fois celui-ci barré, le chemin ne peut plus y passer.
+      if (!got.bans.length && hits.size && far(got.route) > 60) got.bans = [...hits];
+      return got;
+    };
+    let got;
+    if (ban && !e.via.length && !e.tried.length) {
+      let lastErr = null;
+      for (const w of WIDER) {
+        if (w === WIDER[3] && got && !got.bans.length) break;
+        span(Math.max(0, e.a - w), Math.min(end, e.b + w));
+        try {
+          const g = await search(); if (e.run !== run) return;
+          // Kilomètres ajoutés, et surtout kilomètres repris sur le reste du tracé.
+          const again = retraced(e, g.cand), more = g.cand.stats.km - e.stats.km;
+          Object.assign(g, { a, b, cost: (g.bans.length ? 1000 : 0) + Math.max(0, more) + again * 3 });
+          if (!got || g.cost < got.cost - 0.3) got = g;
+          if (!g.bans.length && again < 0.3 && more < 2) break;
+        } catch (err) { if (!err.status || err.status === 429) { if (got && !got.bans.length) break; throw err; } lastErr = err; }
+      }
+      if (!got) throw lastErr;
+      if (e.run === run && !got.bans.length) { e.a = got.a; e.b = got.b; }
+    } else got = await search();
     if (e.run !== run) return;
     if (got.bans.length) {
       e.busy = false; if (newVia) e.via.pop(); else e.cand = null;
-      e.msg = newVia ? `Par ce point, le chemin passe par ${banNames(got.bans)}, que vous avez interdit. Touchez un autre endroit.`
+      e.msg = ban && !newVia && got.bans.includes(ban) ? 'Aucun autre passage trouvé pour éviter ce sentier : le tracé n\'a pas changé. Touchez la carte là où vous voulez passer.'
+        : newVia ? `Par ce point, le chemin passe par ${banNames(got.bans)}, que vous avez interdit. Touchez un autre endroit.`
         : `Le seul autre chemin trouvé passe par ${banNames(got.bans)}, que vous avez interdit : il n'est pas proposé. Touchez la carte là où vous voulez passer.`;
       return render();
     }
@@ -2268,7 +2299,7 @@ async function findWay(newVia) {
     if (e.tried.some(old => samePath({ old, part: cand.part }))) { e.busy = false; e.msg = 'Pas d\'autre proposition ici. Touchez la carte pour choisir par où passer.'; return render(); }
     e.cand = cand;
     if (gap > 200) e.msg = 'Un de vos points n\'est pas sur un chemin qui passe : le tracé s\'en approche seulement. Zoomez pour viser plus juste.';
-    else if (!e.via.length && samePath(cand)) { e.cand = null; e.msg = 'Aucun autre chemin trouvé ici. Touchez la carte à l\'endroit où vous voulez passer.'; }
+    else if (!e.via.length && !ban && samePath(cand)) { e.cand = null; e.msg = 'Aucun autre chemin trouvé ici. Touchez la carte à l\'endroit où vous voulez passer.'; }
   } catch (err) {
     if (e.run !== run) return;
     const last = newVia && e.via.pop(), on = last && err.status && err.status !== 429 ? marked.filter(s => kmNear(s.pts, cumKm(s.pts), last).d < 40) : [];
@@ -2276,6 +2307,86 @@ async function findWay(newVia) {
   }
   e.busy = false; render();
 }
+// Kilomètres du nouveau chemin qui suivent une partie gardée du tracé.
+function retraced(e, cand) {
+  const c = cumKm(e.pts), rest = [[0, cand.a], [cand.b, c[c.length - 1]]].filter(([a, b]) => b - a > 0.02).map(([a, b]) => slice(e.pts, c, a, b)).map(p => [p, cumKm(p)]);
+  return resample(cand.part, 40).reduce((n, r) => n + (rest.some(([p, pc]) => kmNear(p, pc, r).d < 12) ? r[4] / 1000 : 0), 0);
+}
+
+/* ---------- Avis sur un passage pendant la création ---------- */
+
+// Un toucher choisit toute la montée ou toute la descente autour du point ; les suivants déplacent le bout le plus proche.
+function rateTap(p) {
+  const e = S.edit, c = cumKm(e.pts), at = passes(e.pts, c, p);
+  if (e.said) return;
+  if (Math.min(...at.map(x => x.d)) > farTap(p)) return toast('Touchez plus près du tracé.');
+  if (e.b == null) { e.alts = at.map(x => x.km); ratePick(0); return render(true); }
+  const [, k, km] = at.flatMap(x => ['a', 'b'].map(k => [Math.abs(x.km - e[k]), k, x.km])).sort((x, y) => x[0] - y[0])[0], next = { a: e.a, b: e.b, [k]: km };
+  if (next.b - next.a < 0.06) return toast('Ce passage serait trop court.');
+  Object.assign(e, next); render();
+}
+function ratePick(n) {
+  const e = S.edit, c = cumKm(e.pts), km = e.alts[n], flat = e.stats.dplus == null;
+  e.alt = n; Object.assign(e, flat ? { a: Math.max(0, km - 0.25), b: Math.min(c[c.length - 1], km + 0.25) } : spanAt(e.pts, km));
+}
+const ratePts = e => slice(e.pts, cumKm(e.pts), e.a, e.b);
+// Ce que fait le tracé sur ce passage : 'up', 'down', ou '' s'il est presque plat.
+const rateDir = pts => ({ 'En montant': 'up', 'En descendant': 'down' })[waysOf(pts).find(w => !w.back).label] || '';
+const RATE_BAN = { up: 'Impraticable en montée', down: 'Impraticable en descente', '': 'Impraticable dans ce sens' };
+
+/** Segment déjà marqué au même endroit (à un cinquième près) : on le complète au lieu d'en créer un second. */
+function sameSeg(type, pts) {
+  const km = pathKm(pts), covers = (a, b) => { const bc = cumKm(b), l = resample(a, 30); return l.filter(r => kmNear(b, bc, r).d < 20).length / l.length > 0.8; };
+  return segsOf(type).find(s => Math.abs(s.km - km) < 0.25 * Math.max(s.km, km) && covers(pts, s.pts) && covers(s.pts, pts));
+}
+// what : 'ban' (dans le sens du tracé), 'both', 'like' ou 'more' (autres avis, à préciser ensuite).
+async function rate(what) {
+  const e = S.edit, pts = ratePts(e), now = Date.now(), old = sameSeg(e.type, pts), c = cumKm(e.pts);
+  if (e.busy) return;
+  const turned = old && hav(old.pts[0], pts[0]) > hav(old.pts[old.pts.length - 1], pts[0]), here = turned ? 'back' : 'fwd', there = turned ? 'fwd' : 'back';
+  const dir = old ? { fwd: markOf(old, false), back: markOf(old, true) } : { fwd: '', back: '' };
+  if (what === 'ban' || what === 'both') dir[here] = 'avoid';
+  if (what === 'both') dir[there] = 'avoid';
+  if (what === 'like') dir[here] = 'like';
+  const why = what === 'ban' ? 'impraticable' : old ? whyOf(old) : '';
+  e.said = { id: old?.id || uid(), was: old ? { ...old } : null };
+  if (old) Object.assign(old, dir, { mark: mainMark(dir), updatedAt: now }, isForbidden(dir) ? { why } : {});
+  else S.segs.push({ id: e.said.id, name: `${e.name || `${loopWord(e)} du ${new Date(now).toLocaleDateString('fr-FR')}`}, km ${fr(e.a, 1)} à ${fr(e.b, 1)}`, ...dir, mark: mainMark(dir), ...(isForbidden(dir) ? { why } : {}),
+    level: null, tags: [], way: '', type: e.type, trackId: editOwn(e) ? e.from.id : null, pts, km: +pathKm(pts).toFixed(2), dplus: climb(pts), createdAt: now, updatedAt: now });
+  if (what === 'more') { e.said.open = true; return render(); }
+  await saveSegs();
+  const seg = S.segs.find(s => s.id === e.said.id);
+  if (dir[here] === 'avoid') { e.ban = seg.id; e.rate = false; e.tried = []; await findWay(); if (S.edit === e && e.cand) render(true); }
+  else render(true);
+  if (!seg.d && !old) guessWay(seg);
+}
+async function unrate() {
+  const e = S.edit, { id, was } = e.said, k = S.segs.findIndex(s => s.id === id);
+  S.segs[k] = was ? { ...was, updatedAt: Date.now() } : { id, d: 1, updatedAt: Date.now() };
+  e.said = null; resetPart(e); await saveSegs(); toast('Avis annulé.'); render();
+}
+// « Autre avis » refermé sans rien choisir : le segment n'a pas lieu d'être.
+function dropBlank(e) {
+  const k = e.said && !e.said.was ? S.segs.findIndex(s => s.id === e.said.id) : -1, s = S.segs[k]; e.said = null;
+  if (!s || s.d || mainMark(s) || s.level != null || s.tags?.length || (s.way && !s.wayAuto)) return;
+  S.segs[k] = { id: s.id, d: 1, updatedAt: Date.now() }; saveSegs();
+}
+
+function rateHtml(e) {
+  const s = e.said && S.segs.find(x => x.id === e.said.id && !x.d), off = e.busy ? ' disabled' : '';
+  if (s) {
+    const attr = `data-id="${s.id}"`, says = waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => `${w.label.toLowerCase().replace('de la sortie', 'du tracé')} : ${MARKS[markOf(s, w.back)].label.toLowerCase()}`).join(', ');
+    return `<div class="box"><p><b>${says ? 'Avis enregistré' : 'Votre avis'}</b>${says ? `, ${says}. Il vaut aussi pour vos prochains tracés.` : ' sur ce passage'}</p>
+      <details class="rate-more"${e.said.open ? ' open' : ''}><summary>Préciser cet avis</summary>${waysHtml(s.pts, attr, w => markOf(s, w.back), whyOf(s)).replaceAll('Dans le sens de la sortie', 'Dans le sens du tracé')}${qualHtml(s, attr)}</details>
+      <div class="row"><button class="btn" data-act="rateundo"${off}>Annuler cet avis</button></div></div>`;
+  }
+  if (!e.rate || e.b == null) return '';
+  const pts = ratePts(e), dir = rateDir(pts), up = climb(pts), down = climb([...pts].reverse());
+  return `<p class="small">Ici, le tracé ${dir === 'up' ? `<b>monte de ${fr(up)} m</b>` : dir === 'down' ? `<b>descend de ${fr(down)} m</b>` : 'est <b>presque plat</b>'} sur ${fr(pathKm(pts), 1)} km. Touchez le tracé pour déplacer le bout le plus proche.</p>
+    <div class="rate"><button class="btn primary" data-act="rate" data-v="ban"${off}>${RATE_BAN[dir]}</button><button class="btn" data-act="rate" data-v="both"${off}>Interdire dans les deux sens</button><button class="btn" data-act="rate" data-v="like"${off}>★ Favori</button><button class="btn" data-act="rate" data-v="more"${off}>Autre avis</button></div>
+    ${e.alts.length > 1 ? '<p><button class="link" data-act="ratealt">Le tracé passe plusieurs fois ici : voir l\'autre passage</button></p>' : ''}`;
+}
+
 // Segments interdits que le nouveau chemin emprunte, sans compter ceux déjà pris par le reste du tracé.
 function newBans(e, cand) {
   const segs = segsOf(e.type), c = cumKm(e.pts), rest = [[0, cand.a], [cand.b, c[c.length - 1]]].filter(([a, b]) => b - a > 0.02).map(([a, b]) => measure(slice(e.pts, c, a, b), segs).bad);
@@ -2327,7 +2438,7 @@ function drawEdit(fit) {
   else dot(pointAt(e.pts, c, e.a), 'Début', '#14231f');
   if (e.b != null) dot(pointAt(e.pts, c, e.b), 'Fin', '#14231f');
   e.via.forEach((p, i) => dot(p, String(i + 1), '#7b2cbf', 7));
-  if (fit) map.fitBounds(L.latLngBounds(ll(part || e.pts)), { padding: part ? [60, 60] : [30, 30], maxZoom: 16 });
+  if (fit) map.fitBounds(L.latLngBounds(ll(part ? [...part, ...(e.cand?.part || [])] : e.pts)), { padding: part ? [60, 60] : [30, 30], maxZoom: 16 });
 }
 
 const bansBox = e => e.a != null ? '' : ownBans(e).map((r, n) => `<div class="box"><p>Ce tracé passe par ${banNames([...r.segs].map(s => ({ name: esc(s.name) })))}, que vous avez interdit (km ${fr(r.a, 1)} à ${fr(r.b, 1)}).</p>
@@ -2338,6 +2449,8 @@ function viewEdit() {
   const nums = st => `<span><b>${fr(st.km, 1)}</b> km</span><span><b>${fr(st.dplus)}</b> m D+</span><span><b>${fmtDur(estimate(e.type, st.km, st.dplus, factor(e.type)))}</b></span>`;
   const bit = pts => `${fr(len(pts), 1)} km${e.stats.dplus == null ? '' : `, ${fr(climb(pts))} m D+`}`;
   const step = e.busy ? 'Calcul du chemin…'
+    : e.rate && e.said ? 'Votre avis est pris en compte.'
+    : e.rate ? (e.b != null ? '<b>Quel est votre avis sur la partie en jaune&nbsp;?</b>' : 'Touchez sur le tracé <b>le sentier que vous connaissez</b>.')
     : k ? 'En violet, le nouveau chemin. Touchez la carte pour le faire passer ailleurs.'
     : e.b != null ? '<b>Touchez la carte là où vous voulez passer</b>, ou laissez l\'application chercher un autre chemin.'
     : e.a != null ? 'Touchez le tracé là où la partie à changer <b>se termine</b>.'
@@ -2349,11 +2462,14 @@ function viewEdit() {
   ${e.msg ? `<p class="small edit-msg">${esc(e.msg)}</p>` : ''}
   <p class="nums" id="ed-nums">${nums(now)}</p>
   <p class="dfci" data-dfci="edit"></p>
-  ${bansBox(e)}
+  ${e.rate ? '' : bansBox(e)}
+  ${e.a == null && !e.rate ? '<div class="row"><button class="btn" data-act="editrate">Noter un passage</button></div>' : ''}
   ${k ? `<p class="small muted">Partie changée : ${bit(k.old)} avant, ${bit(k.part)} maintenant.</p>
     <div class="row"><button class="btn primary" data-act="editkeep"${e.busy ? ' disabled' : ''}>Garder ce chemin</button><button class="btn" data-act="editother"${e.busy ? ' disabled' : ''}>Autre proposition</button></div>` : ''}
-  ${e.b != null && !k ? `<div class="row"><button class="btn primary" data-act="editother"${e.busy ? ' disabled' : ''}>Chercher un autre chemin</button></div>${range('a', 'Début')}${range('b', 'Fin')}` : ''}
-  ${e.a != null ? `<div class="row" style="margin-top:8px">${e.via.length ? '<button class="btn" data-act="editunvia">Enlever le dernier point</button>' : ''}<button class="btn" data-act="editreset">Choisir une autre partie</button></div>` : ''}
+  <div id="ed-rate">${rateHtml(e)}</div>
+  ${e.b != null && !k && !e.rate ? `<div class="row"><button class="btn${e.ban ? '' : ' primary'}" data-act="editother"${e.busy ? ' disabled' : ''}>Chercher un autre chemin</button>${e.said ? '' : `<button class="btn" data-act="editrate"${e.busy ? ' disabled' : ''}>Noter ce passage</button>`}</div>` : ''}
+  ${e.b != null && !k && !e.said ? range('a', 'Début') + range('b', 'Fin') : ''}
+  ${e.rate && e.said ? '<div class="row"><button class="btn primary" data-act="editreset">Continuer</button></div>' : e.rate && e.a == null ? '<div class="row"><button class="btn" data-act="editreset">Changer le tracé sans donner d\'avis</button></div>' : e.a != null ? `<div class="row" style="margin-top:8px">${e.via.length ? '<button class="btn" data-act="editunvia">Enlever le dernier point</button>' : ''}<button class="btn" data-act="editreset">Choisir une autre partie</button></div>` : ''}
   ${e.a == null && e.undo.length ? `<p class="small muted">Vous pouvez changer une autre partie, ou enregistrer.</p>
     <div class="row"><button class="btn primary" data-act="editsave">${editOwn(e) ? 'Enregistrer' : 'Enregistrer dans mes parcours'}</button>${editOwn(e) ? '<button class="btn" data-act="editsavenew">Enregistrer comme nouveau</button>' : ''}<button class="btn" data-act="editundo">Défaire</button></div>` : ''}`;
 }
@@ -2398,6 +2514,7 @@ function loopsHtml() {
         <span class="dfci" data-dfci="loop" data-n="${n}"></span>${n === S.loopSel ? slopeLegend(l) : ''}
         <button class="btn" data-act="showloop" data-n="${n}">${n === S.loopSel ? (l.how ? 'Affiché' : 'Affichée') + ' sur la carte' : 'Voir sur la carte'}</button>
         <button class="btn" data-act="editloop" data-n="${n}">Modifier</button>
+        <button class="btn" data-act="rateloop" data-n="${n}">Noter un passage</button>
         <button class="btn primary" data-act="saveloop" data-n="${n}">Enregistrer</button></span></div></li>`).join('')}</ul>
     <p class="muted small" style="margin-top:8px">Durées sans les pauses, estimées d'après la distance, le dénivelé et votre rythme habituel en ${TYPES[S.loops[0].type].label}.</p>
     <p class="muted small">${S.loops[0].known ? 'Boucles assemblées à partir de vos propres traces : vérifiez les enchaînements sur la carte avant de partir.' : (S.loopNote ? S.loopNote + ' ' : '') + (S.loopEngine === 'valhalla' ? 'Le serveur de sentiers était injoignable : calcul de secours, plus routier' + (S.loops[0].wish ? ' et sans vos options de tracé. ' : '. ') : '') + 'Tracés calculés automatiquement à partir d\'OpenStreetMap : vérifiez sur la carte avant de partir, certains chemins peuvent être privés ou impraticables.'}</p>` : ''}`;
@@ -2611,7 +2728,7 @@ function helpFor(t) {
   if (S.note) return null;
   if (S.live) return S.live.stage === 'go' ? 'direct' : S.live.free ? 'rdv' : 'bloque';
   if (S.picking) return 'boucle'; if (S.drawing) return S.drawing.key === 'zone' ? 'zone' : 'points';
-  if (S.edit) return 'parcours'; if (S.segEdit) return 'segments';
+  if (S.edit) return S.edit.rate || S.edit.said ? 'passage' : 'parcours'; if (S.segEdit) return 'segments';
   if (t) return isPlan(t) ? 'parcours' : isRun(t) ? 'seance' : 'fiche';
   if (S.tab === 'sorties') return S.htOpen ? 'ht' : S.runOpen ? 'stats' : S.segList ? 'segments' : 'sorties';
   return { idees: { loop: onFoot(ideaType()) ? 'mesure' : 'boucle', zone: 'zone', via: 'points' }[S.idea.how], parcours: 'parcours', velos: 'velos', reglages: '' }[S.tab] ?? null;
@@ -2660,6 +2777,11 @@ const ACTIONS = {
   toideas: () => { S.tab = 'idees'; render(true); $('#loops').scrollIntoView(); },
   edit: () => { const t = S.tracks.find(x => x.id === S.sel); openEdit({ id: t.id }, t, t.name); },
   editloop: el => { const l = S.loops[+el.dataset.n]; S.loopSel = +el.dataset.n; openEdit({ loop: true }, l, ''); },
+  rateloop: el => { const l = S.loops[+el.dataset.n]; S.loopSel = +el.dataset.n; openEdit({ loop: true }, l, ''); S.edit.rate = true; render(true); },
+  editrate: () => { const e = S.edit; if (e.b == null) resetPart(e); e.via = []; e.cand = null; e.msg = ''; e.rate = true; render(); },
+  rate: el => rate(el.dataset.v),
+  ratealt: () => { ratePick((S.edit.alt + 1) % S.edit.alts.length); render(true); },
+  rateundo: () => unrate(),
   editcancel: () => { if (closeEdit()) render(true); },
   editother: () => { const e = S.edit; if (e.cand) e.tried.push(e.cand.part); return findWay(); },
   editkeep: () => { const e = S.edit, { pts, stats } = e.cand; e.undo.push({ pts: e.pts, stats: e.stats }); Object.assign(e, { pts, stats }); resetPart(e); render(); },
@@ -2933,7 +3055,11 @@ document.addEventListener('input', ev => {
   const v = +ev.target.value, end = +ev.target.max;
   e[k] = k === 'a' ? Math.min(v, e.b - 0.06) : Math.max(v, e.a + 0.06);
   e[k] = Math.max(0, Math.min(end, e[k])); trackLayer.clearLayers(); drawEdit();
+  if (e.rate) $('#ed-rate').innerHTML = rateHtml(e);
 });
+
+// « Préciser cet avis » reste ouvert quand la page est redessinée après un choix.
+document.addEventListener('toggle', ev => { if (ev.target.matches?.('.rate-more') && S.edit?.said) S.edit.said.open = ev.target.open; }, true);
 
 // Graphiques du home trainer : la période survolée, touchée ou choisie au clavier affiche sa valeur.
 for (const ev of ['pointerover', 'click', 'focusin']) document.addEventListener(ev, e => {

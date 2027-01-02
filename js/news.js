@@ -1,17 +1,19 @@
 // Nouveautés : ce que chaque personne voit une fois après une mise à jour, et retrouve dans Réglages.
 //
-// À CHAQUE VERSION : changer VERSION ici et le nom du cache dans sw.js (3.57 -> vtt-gps-v57).
+// À CHAQUE VERSION : changer VERSION ici et le nom du cache dans sw.js (3.59 -> vtt-gps-v59).
 // Si la version change quelque chose que la personne peut voir ou faire, ajouter EN TÊTE de NEWS une entrée :
-//   { v: '3.57', date: '2027-01-03', items: [{ title: 'Ce qui est nouveau', text: 'À quoi cela sert et où toucher, en une ou deux phrases.', help: 'boucle', only: 'vtt' }] }
+//   { v: '3.59', date: '2027-01-03', items: [{ title: 'Ce qui est nouveau', text: 'À quoi cela sert et où toucher, en une ou deux phrases.', help: 'boucle', only: 'vtt' }] }
 //   help (facultatif) : fiche d'aide de js/help.js ouverte par « Comment faire » ; only (facultatif) : 'foot', 'run', 'bike' ou 'vtt', comme dans l'aide.
 // Simple correction : pas d'entrée, donc aucun écran. Puis lancer : node outils/verifier-nouveautes.mjs
 import { topicsFor } from './help.js';
 
-export const VERSION = '3.56';
+export const VERSION = '3.58';
 
 export const NEWS = [
-  { v: '3.56', date: '2027-01-02', items: [
+  { v: '3.58', date: '2027-01-02', items: [
     { title: 'Les nouveautés s\'affichent ici', text: 'Après une mise à jour importante, cet écran vous dit une seule fois ce qui a changé. Vous le retrouvez dans « Réglages ».', help: 'nouveau' }] },
+  { v: '3.57', date: '2027-01-02', items: [
+    { title: 'Noter un passage', text: 'En créant un tracé, touchez un sentier connu et dites s\'il est impraticable, interdit ou favori. Le tracé change aussitôt, et votre avis sert aux prochains.', help: 'passage' }] },
   { v: '3.55', date: '2027-01-02', items: [
     { title: 'Randonnée et marche', text: 'Deux sports à choisir dans « Mes sports », avec leurs propres boucles. La marche accepte la ville, la randonnée l\'évite.', help: 'sports' }] },
   { v: '3.54', date: '2027-01-02', items: [
