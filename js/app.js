@@ -1,5 +1,6 @@
 import { TYPES, LEVELS, analyse, difficulty, estimate, fmtDur, hav, cumKm, bearing, turn, heading } from './geo.js';
 import { MARKS, QUALITIES, REASONS, reasonLabel, reasonIn, isForbidden, whyOf, signAt, joinPath, passes, closest, toggleQuality, wayKind, isPaved, isStreet, wayLabel, markOf, mainMark, waysOf, oriented, slice, climb, kmNear, pointAt, resample, measure, mergeSegments, viaPoints, avoidPoints } from './segments.js';
+import { C } from './charte.js';
 import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
 import { syncNow, askGarmin, garminAnswer } from './sync.js';
@@ -17,6 +18,7 @@ import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { KINDS, ZONES, isRun, effort, vamOf, pace, seenMax, zonesOf, guessKind, runTotals } from './run.js';
 import { capacity, askFor, overFit, LEVELS_ASK } from './fit.js';
 import { helpHtml, helpFilter } from './help.js';
+import { askDialog, asksPage, askText, replyText, readShared, mergeAsks, nextRef, titleOf, hasSecret, isHome, live as liveAsks } from './asks.js';
 import { VERSION, unseen, newsDialog, newsPage } from './news.js';
 import { loadRegions, placeOf } from './regions.js';
 import { FRESH, DAYS, OFFICIAL, localIso, addDays, clock, placeKey, fetchWeather, defaultStart, during, headwind, inSeason, massifsOn, access, verdict } from './ready.js';
@@ -41,6 +43,7 @@ const S = {
   idea: { fit: 'usual', how: 'loop', zone: [], vias: [], back: true, ordered: false, extend: true, type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '', up: false, upMin: 10, down: false }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null, picking: null, drawing: null,
   notes: [], note: null, bareOnce: false,
+  asks: [], ask: { text: '', page: '', got: false },
   edit: null, pType: '', mapOf: 'sorties', live: null,
 };
 
@@ -122,7 +125,7 @@ const plural = (n, w) => `${fr(n)} ${w}${n > 1 ? 's' : ''}`;
 const sumKm = ts => ts.reduce((s, t) => s + t.stats.km, 0);
 const bikeChoices = type => { const own = b => b.type === type && !b.ht; return S.bikes.filter(own).concat(S.bikes.filter(b => !own(b))); };
 // Un vélo réservé au home trainer (`ht`) garde un type de sortie connu, mais n'est jamais proposé pour les sorties de ce type.
-const HT = { label: 'Home trainer', color: '#7b2cbf' };
+const HT = { label: 'Home trainer', color: C.plan };
 const bikeKind = b => b.ht ? HT : TYPES[b.type];
 const bikeOf = t => S.bikes.find(b => b.id === t.bikeId);
 
@@ -428,7 +431,7 @@ function liveMove() {
   if (l.km != null && liveEnd(l) > 0.2 && liveEnd(l) - l.km < 0.04 && !l.done) { l.done = true; liveRest('Vous êtes arrivé.'); }
   if (l.center) map.setView(l.pos, Math.max(map.getZoom(), 15), { animate: false });
   if (liveLine) { liveLine.remove(); liveLine = null; }
-  if (l.off.off) { const p = pointAt(l.pts, l.c, x.km); l.side = sideWord(bearing(l.pos, p)); liveLine = L.polyline([l.pos, [p[0], p[1]]], { color: '#c8102e', weight: 4, dashArray: '4 8', interactive: false }).addTo(map); }
+  if (l.off.off) { const p = pointAt(l.pts, l.c, x.km); l.side = sideWord(bearing(l.pos, p)); liveLine = L.polyline([l.pos, [p[0], p[1]]], { color: C.ban, weight: 4, dashArray: '4 8', interactive: false }).addTo(map); }
   if (l.rest) return render();
   if (Date.now() - (l.kept || 0) > 5000) { l.kept = Date.now(); liveKeep(); }
   liveShow();
@@ -608,8 +611,8 @@ function drawLive(fit) {
   if (liveLine && l.stage !== 'go') { liveLine.remove(); liveLine = null; }
   if (l.stage === 'find') { if (l.pos) map.setView(l.pos, 15); return; }
   if (l.stage === 'pick') {
-    if (!l.alone) { drawDfci(l); line(l.pts, { color: '#fff', weight: 9 }); line(l.pts, { color: TYPES[l.type].color, weight: 5 }); }
-    if (l.dest) trackLayer.addLayer(L.circleMarker(l.dest.p, { radius: 11, color: '#fff', weight: 3, fillColor: LOOP_COLORS[0], fillOpacity: 1, interactive: false }).bindTooltip('Rendez-vous', { permanent: true, direction: 'top', offset: [0, -10], className: 'endtip' }));
+    if (!l.alone) { drawDfci(l); line(l.pts, { color: C.white, weight: 9 }); line(l.pts, { color: TYPES[l.type].color, weight: 5 }); }
+    if (l.dest) trackLayer.addLayer(L.circleMarker(l.dest.p, { radius: 11, color: C.white, weight: 3, fillColor: LOOP_COLORS[0], fillOpacity: 1, interactive: false }).bindTooltip('Rendez-vous', { permanent: true, direction: 'top', offset: [0, -10], className: 'endtip' }));
     if (fit && l.pos) { const q = L.latLng(l.pos[0], l.pos[1]).toBounds(4000); if (l.dest) q.extend(l.dest.p); map.fitBounds(q, { padding: [10, 10] }); }
     return;
   }
@@ -621,16 +624,16 @@ function drawLive(fit) {
   }
   const b = l.block, cur = b.opts.find(o => o.k === b.pick);
   if (cur) drawDfci(cur);
-  line(l.pts, { color: '#7a8a84', weight: 4, opacity: 0.8, dashArray: '4 8' });
+  line(l.pts, { color: C.old, weight: 4, opacity: 0.8, dashArray: '4 8' });
   for (const o of b.opts) if (o !== cur) line(o.way, { color: LOOP_COLORS[1], weight: 4, opacity: 0.7, dashArray: '8 8' });
   if (cur) {
-    if (cur.at != null) { const rest = slice(l.pts, l.c, cur.at, liveEnd(l)); line(rest, { color: '#fff', weight: 9 }); line(rest, { color: TYPES[l.type].color, weight: 5 }); }
-    line(cur.way, { color: '#fff', weight: 10 }); line(cur.way, { color: LOOP_COLORS[0], weight: 6 }); arrowPts = cur.way; drawArrows();
-    if (cur.at != null) { const p = pointAt(l.pts, l.c, cur.at); trackLayer.addLayer(L.circleMarker([p[0], p[1]], { radius: 8, color: '#fff', weight: 3, fillColor: LOOP_COLORS[0], fillOpacity: 1, interactive: false }).bindTooltip('Reprise', { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' })); }
+    if (cur.at != null) { const rest = slice(l.pts, l.c, cur.at, liveEnd(l)); line(rest, { color: C.white, weight: 9 }); line(rest, { color: TYPES[l.type].color, weight: 5 }); }
+    line(cur.way, { color: C.white, weight: 10 }); line(cur.way, { color: LOOP_COLORS[0], weight: 6 }); arrowPts = cur.way; drawArrows();
+    if (cur.at != null) { const p = pointAt(l.pts, l.c, cur.at); trackLayer.addLayer(L.circleMarker([p[0], p[1]], { radius: 8, color: C.white, weight: 3, fillColor: LOOP_COLORS[0], fillOpacity: 1, interactive: false }).bindTooltip('Reprise', { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' })); }
   }
-  if (b.bad.length) { line(b.bad, { color: '#fff', weight: 11 }); line(b.bad, { color: '#c8102e', weight: 7 }); }
+  if (b.bad.length) { line(b.bad, { color: C.white, weight: 11 }); line(b.bad, { color: C.ban, weight: 7 }); }
   const goal = b.goal, home = goal === 'point' ? l.dest.p : goal === 'home' ? l.home : l.pts[l.pts.length - 1];
-  trackLayer.addLayer(L.circleMarker([home[0], home[1]], { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(goal === 'point' ? 'Rendez-vous' : goal === 'home' ? 'Départ' : 'Arrivée', { permanent: true, direction: 'bottom', offset: [0, 8], className: 'endtip' }));
+  trackLayer.addLayer(L.circleMarker([home[0], home[1]], { radius: 8, color: C.white, weight: 3, fillColor: C.ink, fillOpacity: 1, interactive: false }).bindTooltip(goal === 'point' ? 'Rendez-vous' : goal === 'home' ? 'Départ' : 'Arrivée', { permanent: true, direction: 'bottom', offset: [0, 8], className: 'endtip' }));
   if (fit) map.fitBounds(L.latLngBounds([l.pos, ...(b.opts.length ? b.opts.flatMap(o => o.way) : b.bad)].map(p => [p[0], p[1]])), { padding: [30, 30], maxZoom: 16 });
 }
 document.addEventListener('visibilitychange', () => { if (!S.live) return; if (S.live.rest) return; if (document.hidden) { liveKeep(); return liveSleep(); } liveWake(); });
@@ -653,7 +656,7 @@ function slopeLegend(t) {
   const opts = Array.from({ length: FLAT_MAX }, (_, i) => [String(i + 1), `moins de ${i + 1} %`]), m = marksOf(t);
   return `<div class="slopes"><ul>${Object.entries(SLOPES).map(([k, v]) => `<li style="--sc:${v.color}">${v.label} <b>${fr(s.km[k], 1)} km</b></li>`).join('')}</ul>
     <label>Plat : ${sel('data-flat', String(S.settings.flat), opts, 'flat')}</label>
-    ${m.like || m.avoid ? `<p class="muted small">Sur la carte, un segment ${[m.like && 'apprécié est entouré de vert', m.avoid && 'à ne pas prendre est entouré de pointillés noirs'].filter(Boolean).join(', un segment ')}.</p>` : ''}</div>`;
+    ${m.like || m.avoid ? `<p class="muted small">Sur la carte, un segment ${[m.like && 'favori est entouré de vert', m.avoid && 'interdit est entouré de pointillés noirs'].filter(Boolean).join(', un segment ')}.</p>` : ''}</div>`;
 }
 
 /* ---------- Enregistrement ---------- */
@@ -676,7 +679,7 @@ function toast(msg) {
 /* ---------- Carte ---------- */
 
 let map, dfciNet, dfciToggle, trackLayer, arrowLayer, arrowPts, segLine, posMarker, hoverMarker, pickMarker;
-const LOOP_COLORS = ['#7b2cbf', '#0077b6', '#c2185b'];
+const LOOP_COLORS = [C.plan, C.plan2, C.plan3];
 function initMap() {
   map = L.map('map', { zoomControl: false, renderer: L.canvas({ tolerance: 10 }) }).setView([46.6, 2.4], 6);
   L.control.zoom({ position: 'bottomright' }).addTo(map);
@@ -720,7 +723,7 @@ const bare = () => S.bareOnce || !!S.settings.bare;
 function drawBareBtn(show) { const b = $('#bare'); b.hidden = !show; b.textContent = bare() ? 'Afficher les traces' : 'Masquer les traces'; }
 // Notes encore à placer : un repère à toucher.
 function drawNotes() {
-  for (const n of openNotes()) trackLayer.addLayer(L.circleMarker(n.pos, { radius: 9, color: '#fff', weight: 3, fillColor: '#7b2cbf', fillOpacity: 1, bubblingMouseEvents: false }).bindPopup(esc(noteWords(n.q) || n.text)));
+  for (const n of openNotes()) trackLayer.addLayer(L.circleMarker(n.pos, { radius: 9, color: C.white, weight: 3, fillColor: C.plan, fillOpacity: 1, bubblingMouseEvents: false }).bindPopup(esc(noteWords(n.q) || n.text)));
 }
 
 // Quand une sortie est choisie ou qu'un parcours est proposé dans Idées, lui seul est tracé : les autres sorties le rendraient illisible.
@@ -744,7 +747,7 @@ function drawTracks(fit) {
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
     if (isSel) { if (!S.segEdit) drawDfci(t); drawSlopes(t, S.segEdit ? [] : shownSegs(t).map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
-    if (!isSel) trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
+    if (!isSel) trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: 5, color: C.white, weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
     if (isSel) { selLine = line; drawSigns(S.segEdit ? segsOf(t.type) : shownSegs(t)); drawEnds(t); arrowPts = t.pts; drawArrows(); }
   }
   if (!S.sel && S.tab === 'idees' || showLoops) drawArea();
@@ -756,7 +759,7 @@ function drawTracks(fit) {
     });
     // La boucle choisie passe au-dessus des autres, puis les départs.
     const cur = S.loops[S.loopSel]; if (cur) { drawDfci(cur); drawSlopes(cur, marksOf(cur).parts); arrowPts = cur.pts; drawArrows(); }
-    S.loops.forEach((lp, i) => trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: i === S.loopSel ? 8 : 6, color: '#fff', weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false })));
+    S.loops.forEach((lp, i) => trackLayer.addLayer(L.circleMarker([lp.pts[0][0], lp.pts[0][1]], { radius: i === S.loopSel ? 8 : 6, color: C.white, weight: 2, fillColor: LOOP_COLORS[i], fillOpacity: 1, interactive: false })));
     if (cur) drawSigns(segsOf(cur.type));
     if (fit) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   }
@@ -772,8 +775,8 @@ function drawTracks(fit) {
 
 // Panneau sur chaque segment interdit, étoile sur chaque segment favori ; les toucher dit le sens et la raison, sauf pendant le choix d'une portion ou une retouche, où l'on vise la carte.
 const SIGNS = {
-  like: { word: 'favori', both: 'Favori dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#fff" stroke="#0b9e4f" stroke-width="2"/><path d="M13 4.5l2.5 5.4 5.9.7-4.4 4 1.2 5.8-5.2-2.9-5.2 2.9 1.2-5.8-4.4-4 5.9-.7z" fill="#ffb300" stroke="#8a5a00" stroke-width="1" stroke-linejoin="round"/>' },
-  avoid: { word: 'interdit', both: 'Interdit dans les deux sens', svg: '<circle cx="13" cy="13" r="12" fill="#c8102e" stroke="#fff" stroke-width="2"/><rect x="5.5" y="10.5" width="15" height="5" rx="1" fill="#fff"/>' },
+  like: { word: 'favori', both: 'Favori dans les deux sens', svg: `<circle cx="13" cy="13" r="12" fill="${C.white}" stroke="${C.like}" stroke-width="2"/><path d="M13 4.5l2.5 5.4 5.9.7-4.4 4 1.2 5.8-5.2-2.9-5.2 2.9 1.2-5.8-4.4-4 5.9-.7z" fill="${C.star}" stroke="${C.starEdge}" stroke-width="1" stroke-linejoin="round"/>` },
+  avoid: { word: 'interdit', both: 'Interdit dans les deux sens', svg: `<circle cx="13" cy="13" r="12" fill="${C.ban}" stroke="${C.white}" stroke-width="2"/><rect x="5.5" y="10.5" width="15" height="5" rx="1" fill="${C.white}"/>` },
 };
 function drawSigns(segs) {
   for (const s of segs) for (const [k, sign] of Object.entries(SIGNS)) {
@@ -789,8 +792,8 @@ function drawSigns(segs) {
 // Un segment marqué : trait coloré bordé de blanc, en pointillés quand il est à éviter, gris quand il est sans avis.
 function drawSeg(pts, mark, s) {
   const ll = pts.map(p => [p[0], p[1]]);
-  trackLayer.addLayer(L.polyline(ll, { color: '#fff', weight: 9, opacity: 0.9, interactive: false }));
-  const line = L.polyline(ll, { color: MARKS[mark]?.color || '#7a8a84', weight: 5, opacity: 1, dashArray: mark === 'avoid' ? '3 9' : null, interactive: !!s });
+  trackLayer.addLayer(L.polyline(ll, { color: C.white, weight: 9, opacity: 0.9, interactive: false }));
+  const line = L.polyline(ll, { color: MARKS[mark]?.color || C.old, weight: 5, opacity: 1, dashArray: mark === 'avoid' ? '3 9' : null, interactive: !!s });
   if (s) line.bindTooltip(`${esc(s.name)}${waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => `<br>${w.label} : ${MARKS[markOf(s, w.back)].label.toLowerCase()}`).join('')}`, { sticky: true }).on('click', () => { if (S.tracks.some(t => t.id === s.trackId)) openTrack(s.trackId); });
   trackLayer.addLayer(line);
 }
@@ -802,15 +805,15 @@ function drawSlopes(t, marked) {
   const s = slopesOf(t);
   if (!s) { for (const p of marked) drawSeg(p.pts, p.mark); return; }
   const line = (pts, o) => trackLayer.addLayer(L.polyline(pts.map(p => [p[0], p[1]]), { opacity: 1, interactive: false, ...o }));
-  for (const p of marked) line(p.pts, { color: MARKS[p.mark]?.color || '#7a8a84', weight: 16, dashArray: p.mark === 'avoid' ? '3 9' : null, lineCap: 'butt' });
+  for (const p of marked) line(p.pts, { color: MARKS[p.mark]?.color || C.old, weight: 16, dashArray: p.mark === 'avoid' ? '3 9' : null, lineCap: 'butt' });
   // Le tracé recouvre la partie roulée du segment : il ne reste de ce trait que les chemins jamais pris.
-  for (const p of marked) { line(p.pts, { color: '#fff', weight: 10 }); line(p.pts, { color: MARKS[p.mark]?.color || '#7a8a84', weight: 5, dashArray: '8 8' }); }
-  line(t.pts, { color: '#fff', weight: 10 });
+  for (const p of marked) { line(p.pts, { color: C.white, weight: 10 }); line(p.pts, { color: MARKS[p.mark]?.color || C.old, weight: 5, dashArray: '8 8' }); }
+  line(t.pts, { color: C.white, weight: 10 });
   for (const r of s.runs) line(r.pts, { color: SLOPES[r.k].color, weight: 6 });
 }
 
 /* Pistes DFCI */
-const DFCI = { fill: '#ffd60a', edge: '#4a3b00' }, NET_ZOOM = 12;
+const DFCI = { fill: C.dfci, edge: C.dfciEdge }, NET_ZOOM = 12;
 const dfciRenderers = {}, dfciLines = new Map();
 const dfciLine = (ll, pane, color, weight) => L.polyline(ll, { pane, renderer: dfciRenderers[pane] ||= L.canvas({ pane }), color, weight, opacity: 1, lineCap: 'butt', interactive: false });
 /** Bande jaune sous les portions du tracé qui suivent une piste DFCI (absente pendant le marquage d'un segment, lui aussi en jaune) ; les pistes sont demandées à l'IGN la première fois. */
@@ -849,7 +852,7 @@ function fillDfci() {
   }
   for (const el of document.querySelectorAll('[data-pref]')) if (S.loops?.[el.dataset.pref]) el.innerHTML = prefHtml(S.loops[el.dataset.pref]);
   const g = !S.segEdit && $('#dfciband'), d = g && dfciOf(S.tracks.find(t => t.id === S.sel)?.pts || []); if (!d) return;
-  const km = +g.dataset.km, x = v => 38 + Math.min(1, v / km) * 554;
+  const km = +g.dataset.km, x = v => PROFILE.l + Math.min(1, v / km) * (PROFILE.W - PROFILE.l - PROFILE.r);
   g.innerHTML = d.runs.map(r => `<rect x="${x(r.a).toFixed(1)}" y="${g.dataset.y}" width="${Math.max(1, x(r.b) - x(r.a)).toFixed(1)}" height="5" fill="${DFCI.fill}" stroke="${DFCI.edge}" stroke-width=".8"/>`).join('');
 }
 
@@ -857,11 +860,11 @@ function fillDfci() {
 function drawSegEdit() {
   if (segLine) { segLine.remove(); segLine = null; }
   if (!S.segEdit.hasA) return;
-  const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), ll = segRange().map(p => [p[0], p[1]]), stroke = (pts, color, weight, lineCap = 'round') => L.polyline(pts, { color, weight, lineCap, opacity: 1, interactive: false }), end = (p, label) => L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' });
+  const e = S.segEdit, t = S.tracks.find(x => x.id === S.sel), c = cumKm(t.pts), ll = segRange().map(p => [p[0], p[1]]), stroke = (pts, color, weight, lineCap = 'round') => L.polyline(pts, { color, weight, lineCap, opacity: 1, interactive: false }), end = (p, label) => L.circleMarker(p, { radius: 8, color: C.white, weight: 3, fillColor: C.ink, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' });
   const runs = (slopesOf(t)?.runs || [{ k: '', a: 0, b: Infinity }]).map(r => ({ k: r.k, a: Math.max(r.a, e.a), b: Math.min(r.b, e.b) })).filter(r => r.b > r.a)
     .map(r => stroke(slice(t.pts, c, r.a, r.b).map(p => [p[0], p[1]]), SLOPES[r.k]?.color || TYPES[t.type].color, 6));
   for (const way of Object.values(e.ext || {})) for (const r of way ? slopes(way, S.settings.flat).runs : []) runs.push(stroke(r.pts.map(p => [p[0], p[1]]), SLOPES[r.k].color, 6));
-  segLine = L.layerGroup([stroke(ll, '#14231f', 20), stroke(ll, '#ffb300', 17), stroke(ll, '#fff', 9), ...runs, end(ll[0], 'Début'), ...(pathKm(segRange()) > 0.01 ? [end(ll[ll.length - 1], 'Fin')] : [])]).addTo(trackLayer);
+  segLine = L.layerGroup([stroke(ll, C.ink, 20), stroke(ll, C.star, 17), stroke(ll, C.white, 9), ...runs, end(ll[0], 'Début'), ...(pathKm(segRange()) > 0.01 ? [end(ll[ll.length - 1], 'Fin')] : [])]).addTo(trackLayer);
   drawArrows();
 }
 
@@ -872,25 +875,25 @@ function drawArrows() {
   const z = map.getZoom(), b = map.getPixelBounds(), xy = arrowPts.map(p => { const q = map.project([p[0], p[1]], z); return [q.x, q.y]; });
   const tri = ({ x, y, ux, uy }) => [[10, 0], [-7, 7], [-3, 0], [-7, -7]].map(([f, r]) => map.unproject([x + ux * f - uy * r, y + uy * f + ux * r], z));
   arrowLayer = L.layerGroup(arrowsOn(xy, { x0: b.min.x, y0: b.min.y, x1: b.max.x, y1: b.max.y })
-    .map(a => L.polygon(tri(a), { color: '#fff', weight: 2, fillColor: '#14231f', fillOpacity: 1, interactive: false, smoothFactor: 0 }))).addTo(trackLayer);
+    .map(a => L.polygon(tri(a), { color: C.white, weight: 2, fillColor: C.ink, fillOpacity: 1, interactive: false, smoothFactor: 0 }))).addTo(trackLayer);
 }
 // Départ et arrivée nommés sur le tracé choisi ; sous les points, car « Début » et « Fin » d'un segment s'écrivent au-dessus.
 function drawEnds(t) {
-  const end = (p, label, direction = 'bottom') => trackLayer.addLayer(L.circleMarker([p[0], p[1]], { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction, offset: direction === 'left' ? [-8, 0] : [0, 8], className: 'endtip' }));
+  const end = (p, label, direction = 'bottom') => trackLayer.addLayer(L.circleMarker([p[0], p[1]], { radius: 8, color: C.white, weight: 3, fillColor: C.ink, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction, offset: direction === 'left' ? [-8, 0] : [0, 8], className: 'endtip' }));
   if (t.stats.loop) return end(t.pts[0], 'Départ et arrivée');
   end(t.pts[t.pts.length - 1], 'Arrivée', 'left'); end(t.pts[0], 'Départ');
 }
 
 function showPos() {
   if (!S.pos) return;
-  if (!posMarker) posMarker = L.circleMarker(S.pos, { radius: 8, color: '#fff', weight: 3, fillColor: '#1c6dd0', fillOpacity: 1 }).addTo(map).bindTooltip('Vous êtes ici');
+  if (!posMarker) posMarker = L.circleMarker(S.pos, { radius: 8, color: C.white, weight: 3, fillColor: C.me, fillOpacity: 1 }).addTo(map).bindTooltip('Vous êtes ici');
   posMarker.setLatLng(S.pos);
 }
 
 function showPick() {
   const p = S.picking ? S.picking.p : S.pick;
   if (!p) { if (pickMarker) pickMarker.remove(); pickMarker = null; return; }
-  if (!pickMarker) pickMarker = L.circleMarker(p, { radius: 10, color: '#fff', weight: 3, fillColor: '#7b2cbf', fillOpacity: 1, interactive: false }).addTo(map);
+  if (!pickMarker) pickMarker = L.circleMarker(p, { radius: 10, color: C.white, weight: 3, fillColor: C.plan, fillOpacity: 1, interactive: false }).addTo(map);
   pickMarker.setLatLng(p);
 }
 
@@ -917,7 +920,7 @@ function closePick(ok) {
   render(); $('#panel').scrollTop = k.scroll;
 }
 function drawPicking(fit) {
-  if (S.pos) trackLayer.addLayer(L.circle(S.pos, { radius: PICK_KM * 1000, color: '#1c6dd0', weight: 2, dashArray: '6 6', fillOpacity: 0.05, interactive: false }));
+  if (S.pos) trackLayer.addLayer(L.circle(S.pos, { radius: PICK_KM * 1000, color: C.me, weight: 2, dashArray: '6 6', fillOpacity: 0.05, interactive: false }));
   if (!fit) return;
   // Sans position connue, la carte s'ouvre sur le départ de la dernière sortie plutôt que sur toute la France.
   const last = S.tracks.reduce((a, t) => !a || (t.date || '') > (a.date || '') ? t : a, null), c = S.pos || S.picking.p || last?.pts[0];
@@ -965,7 +968,7 @@ function closeDraw(ok) {
   if (ok) { S.idea[k.key] = k.pts; S.loops = null; S.loopMsg = ''; }
   render(); $('#panel').scrollTop = k.scroll;
 }
-const areaShape = (key, pts) => key === 'zone' ? L.polygon(outline(pts), { color: '#7b2cbf', weight: 3, dashArray: '8 6', fillOpacity: 0.08, interactive: false }) : null;
+const areaShape = (key, pts) => key === 'zone' ? L.polygon(outline(pts), { color: C.plan, weight: 3, dashArray: '8 6', fillOpacity: 0.08, interactive: false }) : null;
 function drawDrawing(fit) {
   const k = S.drawing, shape = k.pts.length > 1 && areaShape(k.key, k.pts); if (shape) trackLayer.addLayer(shape);
   k.pts.forEach((p, n) => {
@@ -1104,7 +1107,7 @@ function garminFile() {
 
 function backup() {
   const s = { ...S.settings, gh: { ...S.settings.gh, token: '' }, orsKey: '' };
-  download(new Blob([JSON.stringify({ app: 'vtt-gps', v: 1, date: new Date().toISOString(), tracks: S.tracks, bikes: S.bikes, segs: S.segs, notes: S.notes, settings: s })], { type: 'application/json' }),
+  download(new Blob([JSON.stringify({ app: 'vtt-gps', v: 1, date: new Date().toISOString(), tracks: S.tracks, bikes: S.bikes, segs: S.segs, notes: S.notes, asks: S.asks, settings: s })], { type: 'application/json' }),
     `vtt-gps-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`);
 }
 async function restore(file) {
@@ -1120,6 +1123,7 @@ async function restore(file) {
     if (!S.bikes.length && d.bikes?.length) { S.bikes = d.bikes; S.settings.defaults = d.settings?.defaults || {}; await saveBikes(); }
     if (Array.isArray(d.segs)) { S.segs = mergeSegments(S.segs, d.segs); await saveSegs(); }
     if (Array.isArray(d.notes)) { S.notes = mergeSegments(S.notes, d.notes); await saveNotes(); }
+    if (Array.isArray(d.asks)) { S.asks = mergeAsks(S.asks, d.asks); await saveAsks(); }
     toast(`${n} sortie${n > 1 ? 's' : ''} restaurée${n > 1 ? 's' : ''}.`); render(true);
   } catch (e) { toast('Ce fichier n\'est pas une sauvegarde VTT-GPS.'); }
 }
@@ -1130,11 +1134,12 @@ async function doSync(silent) {
   S.syncMsg = 'Synchronisation en cours…'; if (!silent) render();
   try {
     const r = await syncNow(g, {
-      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs, notes: S.notes, profil: S.settings.profil, htSha: S.htSha, first: !S.settings.lastSync,
+      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs, notes: S.notes, asks: S.asks, profil: S.settings.profil, htSha: S.htSha, first: !S.settings.lastSync,
       putTrack: t => db.putTrack(t), delTrack: id => db.delTrack(id),
       setBikes: async (b, at, def) => { S.bikes = b; S.settings.bikesAt = at; S.settings.defaults = def; await db.setKV('bikes', b); },
       setSegs: async remote => { S.segs = mergeSegments(S.segs, remote); await db.setKV('segs', S.segs); },
       setNotes: async remote => { S.notes = mergeSegments(S.notes, remote); await db.setKV('notes', S.notes); },
+      setAsks: async list => { const news = list.filter(a => !a.d && a.status !== 'soumise' && !S.asks.some(b => b.id === a.id && b.status === a.status && b.reply === a.reply)); S.asks = mergeAsks(S.asks, list); await db.setKV('asks', S.asks); if (news.length && S.settings.lastSync) toast(`Réponse à ${news.length > 1 ? `${news.length} demandes` : `la demande ${news[0].ref}`} : voir « Mes demandes » dans Réglages.`); },
       setProfil: async p => { S.settings.profil = p; await saveSettings(); },
       setMassifs: async days => { S.massifs = days; await db.setKV('massifs', days); fillReady(); },
       setHt: async (list, sha) => { S.ht = list; S.htSha = sha; await db.setKV('ht', { list, sha }); },
@@ -1142,7 +1147,7 @@ async function doSync(silent) {
     S.tracks = await db.allTracks();
     S.settings.lastSync = Date.now(); await saveSettings();
     S.syncMsg = `Synchronisé : ${r.down} reçue${r.down > 1 ? 's' : ''}, ${r.up} envoyée${r.up > 1 ? 's' : ''}, ${r.del} supprimée${r.del > 1 ? 's' : ''}.`;
-    if (!silent || r.down || r.del || r.segs || r.notes || r.ht || r.profil) render(!!r.down && !S.segEdit && !S.edit && !S.live);
+    if (!silent || r.down || r.del || r.segs || r.notes || r.asks || r.ht || r.profil) render(!!r.down && !S.segEdit && !S.edit && !S.live);
     return true;
   } catch (e) { S.syncMsg = 'Échec : ' + e.message; if (!silent) render(); return false; }
 }
@@ -1223,7 +1228,7 @@ function viewList() {
   const years = [...new Set(rides().map(t => (t.date || '').slice(0, 4)))].filter(Boolean).sort().reverse();
   const same = a => a.map(v => [v, v]);
   const chip = (v, label, color) => `<button class="chip" data-act="ftype" data-v="${v}" aria-pressed="${f.type === v}" style="--tc:${color}">${label}</button>`;
-  return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${rides().length}</span><button class="btn" data-act="segs">Segments</button>${S.ht.length ? '<button class="btn" data-act="ht">Home trainer</button>' : ''}${rides().some(isRun) ? '<button class="btn" data-act="runs">Statistiques</button>' : ''}<button class="btn primary" data-act="import">Importer</button></div>
+  return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${rides().length}</span><button class="btn" data-act="segs">Segments</button>${S.ht.length ? '<button class="btn" data-act="ht">Home trainer</button>' : ''}${rides().some(isRun) ? '<button class="btn" data-act="runs">Statistiques</button>' : ''}<button class="btn" data-act="import">Importer</button></div>
   <button class="btn primary block only-mobile notebtn" data-act="note">Noter le sentier où je suis</button>
   ${welcomeHtml()}${plans().length ? BLOCKED_BTN : ELSE_BTN}
   ${notesHtml()}${askHtml()}
@@ -1252,7 +1257,7 @@ const ELSE_BTN = '<button class="btn block only-mobile notebtn" data-act="elsewh
 function viewPlans() {
   const all = plans(), list = plansShown(), types = Object.keys(TYPES).filter(k => all.some(t => t.type === k));
   const chip = (v, label, color) => `<button class="chip" data-act="ptype" data-v="${v}" aria-pressed="${S.pType === v}" style="--tc:${color}">${label}</button>`;
-  return `<div class="ph"><h1>Mes parcours</h1><span class="count">${all.length}</span><button class="btn" data-act="toideas">Créer une boucle</button><button class="btn primary" data-act="import">Importer des GPX</button></div>
+  return `<div class="ph"><h1>Mes parcours</h1><span class="count">${all.length}</span><button class="btn primary" data-act="toideas">Créer une boucle</button><button class="btn" data-act="import">Importer des GPX</button></div>
   <p class="muted small">Les tracés gardés pour une prochaine sortie. Ils ne comptent pas dans vos sorties${hasBikes() ? ', ni dans les kilomètres de vos vélos' : ''}.</p>
   ${all.length ? BLOCKED_BTN : ''}
   ${types.length > 1 ? `<div class="chips">${chip('', 'Tous', 'var(--muted)')}${types.map(k => chip(k, TYPES[k].label, TYPES[k].color)).join('')}</div>` : ''}
@@ -1260,9 +1265,11 @@ function viewPlans() {
     : `<div class="empty"><p><b>Aucun parcours mémorisé.</b></p><p class="muted">Importez un fichier GPX, ou créez une boucle dans « Idées » puis touchez « Enregistrer ».</p></div>`}`;
 }
 
+// Dessin du profil, assez grand pour être lu sur un iPhone.
+const PROFILE = { W: 400, H: 130, l: 40, r: 8, top: 18, bot: 20 };
 function profileSvg(t) {
   const sl = slopesOf(t); if (!sl) return '';
-  const W = 600, H = 150, l = 38, r = 8, top = 16, bot = 22;
+  const { W, H, l, r, top, bot } = PROFILE;
   const c = cumKm(t.pts), km = c[c.length - 1];
   let lo = Infinity, hi = -Infinity; for (const p of t.pts) { lo = Math.min(lo, p[2]); hi = Math.max(hi, p[2]); }
   lo = Math.floor(lo / 50) * 50; hi = Math.max(Math.ceil(hi / 50) * 50, lo + 50);
@@ -1276,24 +1283,24 @@ function profileSvg(t) {
   for (let d = 0; d <= km; d += kmStep) ticks += `<text x="${x(d)}" y="${H - 6}" text-anchor="middle">${d}</text>`;
   return `<div class="profile" id="profile"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Profil altimétrique">
     ${[lo, mid, hi].map(e => `<line x1="${l}" x2="${W - r}" y1="${y(e)}" y2="${y(e)}" stroke="var(--line)"/><text x="${l - 5}" y="${y(e) + 4}" text-anchor="end">${Math.round(e)}</text>`).join('')}
-    ${runs}<g id="dfciband" data-km="${km}" data-y="${y(lo)}"></g>${ticks}<text x="${W - r}" y="11" text-anchor="end">altitude en m, distance en km</text>
-    <g id="cursor" visibility="hidden"><line y1="${top}" y2="${H - bot}" stroke="var(--ink)"/><text class="tip" y="11"></text></g>
+    ${runs}<g id="dfciband" data-km="${km}" data-y="${y(lo)}"></g>${ticks}<text id="unit" x="${W - r}" y="12" text-anchor="end">altitude en m, distance en km</text>
+    <g id="cursor" visibility="hidden"><line y1="${top}" y2="${H - bot}" stroke="var(--ink)"/><text class="tip" y="12"></text></g>
   </svg></div>`;
 }
 
 function bindProfile(t) {
   const box = $('#profile'); if (!box) return;
-  const svg = box.querySelector('svg'), cur = svg.querySelector('#cursor'), W = 600, l = 38, r = 8;
+  const svg = box.querySelector('svg'), cur = svg.querySelector('#cursor'), unit = svg.querySelector('#unit'), { W, l, r } = PROFILE;
   const c = cumKm(t.pts), km = c[c.length - 1], grade = grader(t.pts, c);
   const move = ev => {
     const b = svg.getBoundingClientRect(), px = (ev.clientX - b.left) / b.width * W;
     const d = Math.max(0, Math.min(km, (px - l) / (W - l - r) * km));
     let i = 0; while (i < c.length - 1 && c[i] < d) i++;
     const x = l + c[i] / km * (W - l - r);
-    cur.setAttribute('visibility', 'visible'); cur.querySelector('line').setAttribute('x1', x); cur.querySelector('line').setAttribute('x2', x);
+    cur.setAttribute('visibility', 'visible'); unit.setAttribute('visibility', 'hidden'); cur.querySelector('line').setAttribute('x1', x); cur.querySelector('line').setAttribute('x2', x);
     const tip = cur.querySelector('text'); tip.textContent = `km ${fr(c[i], 1)} · ${Math.round(t.pts[i][2])} m · pente ${fr(Math.round(grade(c[i])) || 0)} %`;
-    tip.setAttribute('x', Math.min(Math.max(x, l + 50), W - 190)); tip.setAttribute('text-anchor', 'middle');
-    if (!hoverMarker) hoverMarker = L.circleMarker([0, 0], { radius: 7, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).addTo(trackLayer);
+    tip.setAttribute('x', Math.min(Math.max(x, 110), W - 110)); tip.setAttribute('text-anchor', 'middle');
+    if (!hoverMarker) hoverMarker = L.circleMarker([0, 0], { radius: 7, color: C.white, weight: 3, fillColor: C.ink, fillOpacity: 1, interactive: false }).addTo(trackLayer);
     hoverMarker.setLatLng([t.pts[i][0], t.pts[i][1]]);
   };
   box.addEventListener('pointermove', move); box.addEventListener('pointerdown', move);
@@ -1372,9 +1379,9 @@ function viewSegEdit(t) {
 // Surligne sur le profil la portion en cours de choix.
 function segBand(t) {
   const svg = $('#profile svg'); if (!svg) return;
-  const c = cumKm(t.pts), km = c[c.length - 1], x = d => 38 + d / km * (600 - 38 - 8), e = S.segEdit;
+  const c = cumKm(t.pts), km = c[c.length - 1], x = d => PROFILE.l + d / km * (PROFILE.W - PROFILE.l - PROFILE.r), e = S.segEdit;
   let r = svg.querySelector('#band');
-  if (!r) { r = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); r.id = 'band'; r.setAttribute('y', 16); r.setAttribute('height', 112); r.setAttribute('fill', '#ffb300'); r.setAttribute('opacity', '.4'); svg.prepend(r); }
+  if (!r) { r = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); r.id = 'band'; r.setAttribute('y', PROFILE.top); r.setAttribute('height', PROFILE.H - PROFILE.top - PROFILE.bot); r.setAttribute('fill', C.star); r.setAttribute('opacity', '.4'); svg.prepend(r); }
   r.setAttribute('visibility', e.hasA ? 'visible' : 'hidden'); r.setAttribute('x', x(e.a)); r.setAttribute('width', Math.max(2, x(e.b) - x(e.a)));
 }
 
@@ -1475,7 +1482,7 @@ function fillReady() {
     ${v.why.length ? `<ul class="why">${v.why.map(x => `<li>${esc(x[1])}</li>`).join('')}</ul>` : ''}
     ${k ? `<dl><dt>Température</dt><dd>${fr(Math.round(k.tmin))} à ${fr(Math.round(k.tmax))} °C</dd><dt>Pluie</dt><dd>${k.rain < 0.1 ? 'aucune' : fr(k.rain, 1) + ' mm'}</dd><dt>Vent</dt><dd>${fr(Math.round(k.wind))} km/h, rafales ${fr(Math.round(k.gust))} km/h${side ? `, ${side}` : ''}</dd><dt>Arrivée</dt><dd>vers ${clock(k.end)}, sans les pauses</dd>${k.sunset ? `<dt>Coucher du soleil</dt><dd>${clock(k.sunset)}</dd>` : ''}</dl>` : ''}
     ${acc?.open.length ? `<p class="small">Accès autorisé : ${esc(acc.open.map(m => m.nom).join(', '))}.</p>` : ''}`}
-    ${season ? `<p class="small"><a href="${OFFICIAL}" target="_blank" rel="noopener">Carte officielle d'accès aux massifs</a></p>` : ''}
+    ${season ? `<p class="small"><a href="${OFFICIAL}" target="_blank" rel="noopener">Carte officielle d'accès aux massifs ↗</a></p>` : ''}
     <p class="muted small">${w ? `Météo lue ${Date.now() - w.at < 20 * H1 ? 'à' : 'le ' + new Date(w.at).toLocaleDateString('fr-FR') + ' à'} ${clock(localIso(new Date(w.at)))}, au départ du parcours. ` : wait ? '' : 'Météo indisponible : vérifiez votre connexion. '}Une aide, pas une garantie. Source : Open-Meteo, qui reçoit le lieu de départ arrondi à 1 km.</p>`;
 }
 const H1 = 3600e3;
@@ -1483,7 +1490,7 @@ const H1 = 3600e3;
 function viewIdeas() {
   fillAsk();
   const i = S.idea, res = S.ideaRes;
-  return `<div class="ph"><h1>Trouve-moi une sortie</h1></div>
+  return `<div class="ph"><h1>Trouver une sortie</h1></div>
   <p class="muted">Indiquez le temps dont vous disposez ou la distance voulue : l'application cherche dans vos sorties et vos parcours ceux qui s'en approchent le plus.</p>
   <div class="box">
     <div class="grid2">
@@ -2479,20 +2486,20 @@ async function saveEdit(asNew) {
 function drawEdit(fit) {
   const e = S.edit, c = cumKm(e.pts), ll = pts => pts.map(p => [p[0], p[1]]), add = l => trackLayer.addLayer(l), color = TYPES[e.type].color;
   const line = (pts, o) => add(L.polyline(ll(pts), { interactive: false, ...o }));
-  const dot = (p, label, fill, r = 8) => add(L.circleMarker([p[0], p[1]], { radius: r, color: '#fff', weight: 3, fillColor: fill, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' }));
+  const dot = (p, label, fill, r = 8) => add(L.circleMarker([p[0], p[1]], { radius: r, color: C.white, weight: 3, fillColor: fill, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' }));
   drawDfci(e.cand || e);
   line(e.pts, { color, weight: 5, opacity: 0.9 });
   const part = e.b != null && slice(e.pts, c, e.a, e.b);
-  if (part && !e.cand) { line(part, { color: '#fff', weight: 12 }); line(part, { color: '#ffb300', weight: 7 }); }
+  if (part && !e.cand) { line(part, { color: C.white, weight: 12 }); line(part, { color: C.star, weight: 7 }); }
   if (e.cand) {
-    line(e.cand.old, { color: '#fff', weight: 7 }); line(e.cand.old, { color: '#7a8a84', weight: 4, dashArray: '4 8' });
-    line(e.cand.part, { color: '#fff', weight: 11 }); line(e.cand.part, { color: '#7b2cbf', weight: 6 });
+    line(e.cand.old, { color: C.white, weight: 7 }); line(e.cand.old, { color: C.old, weight: 4, dashArray: '4 8' });
+    line(e.cand.part, { color: C.white, weight: 11 }); line(e.cand.part, { color: C.plan, weight: 6 });
   }
   drawSigns(segsOf(e.type));
   if (e.a == null) dot(e.pts[0], 'Départ', color, 7);
-  else dot(pointAt(e.pts, c, e.a), 'Début', '#14231f');
-  if (e.b != null) dot(pointAt(e.pts, c, e.b), 'Fin', '#14231f');
-  e.via.forEach((p, i) => dot(p, String(i + 1), '#7b2cbf', 7));
+  else dot(pointAt(e.pts, c, e.a), 'Début', C.ink);
+  if (e.b != null) dot(pointAt(e.pts, c, e.b), 'Fin', C.ink);
+  e.via.forEach((p, i) => dot(p, String(i + 1), C.plan, 7));
   if (fit) map.fitBounds(L.latLngBounds(ll(part ? [...part, ...(e.cand?.part || [])] : e.pts)), { padding: part ? [60, 60] : [30, 30], maxZoom: 16 });
 }
 
@@ -2747,6 +2754,9 @@ function viewSettings() {
   const g = S.settings.gh;
   return `<div class="ph"><h1>Réglages</h1></div>
   <div class="box ask"><p><b>Mode d'emploi</b></p><p class="muted small">Mise en route, usage et exemples pour chaque fonctionnalité.</p><button class="btn" data-act="help" data-v="">Ouvrir l'aide</button> <button class="btn" data-act="help" data-v="news">Nouveautés</button></div>
+  <h2>Mes demandes</h2>
+  <div class="box"><p class="muted small">Une idée, un défaut ? Touchez l'ampoule en haut de n'importe quelle page. ${liveAsks(S.asks).length ? `${plural(liveAsks(S.asks).length, 'demande')} enregistrée${liveAsks(S.asks).length > 1 ? 's' : ''}.` : ''}</p>
+    <div class="row"><button class="btn" data-act="ask">Proposer une amélioration</button><button class="btn" data-act="asks">Voir mes demandes</button></div></div>
   <h2>Mes sports</h2>
   <div class="box">${sportsHtml()}
     ${mySports().some(k => TYPES[k].run) ? `<div class="field" style="margin-top:12px"><label for="p-fc">Fréquence cardiaque maximale (bpm)</label><input type="number" id="p-fc" data-fcmax min="120" max="230" value="${S.settings.profil?.fcMax || ''}" placeholder="${seenMax(S.tracks) ? `${seenMax(S.tracks)}, d'après vos sorties` : 'Inconnue'}"></div>
@@ -2777,6 +2787,39 @@ function viewSettings() {
   <p class="muted small">VTT-GPS version ${VERSION} · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
 }
 
+/* ---------- Demandes d'amélioration ---------- */
+
+async function saveAsks() { await db.setKV('asks', S.asks); scheduleSync(); }
+const PAGE = { direct: 'Guidage en direct', rdv: 'Rentrer, ou aller à un point', bloque: 'Chemin bloqué', zone: 'Zone du tracé', points: 'Points de passage', passage: 'Noter un passage', segments: 'Segments', fiche: 'Fiche d\'une sortie', seance: 'Fiche d\'une sortie à pied', ht: 'Home trainer', stats: 'Statistiques', sorties: 'Sorties', velos: 'Vélos' };
+function pageName() {
+  if (S.help != null) return 'Aide'; if (S.note) return 'Noter ici'; if (S.picking) return 'Point de départ'; if (S.edit && !S.edit.rate && !S.edit.said) return 'Modifier le tracé';
+  const t = S.tracks.find(x => x.id === S.sel); if (S.live || S.drawing || S.edit || S.segEdit) return PAGE[helpFor(t)];
+  if (t) return isPlan(t) ? 'Fiche d\'un parcours' : PAGE[helpFor(t)];
+  return S.tab === 'sorties' ? PAGE[helpFor(t)] : { carte: 'Carte', parcours: 'Parcours', idees: 'Idées', velos: S.editBike ? 'Fiche d\'un vélo' : 'Vélos', reglages: 'Réglages' }[S.tab];
+}
+const deviceName = () => { const ua = navigator.userAgent; return (/iPhone/.test(ua) ? 'iPhone' : IOS ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : 'ordinateur') + (navigator.standalone || matchMedia('(display-mode: standalone)').matches ? ', application installée' : ', navigateur'); };
+// Fenêtre posée par-dessus la page : rien de ce qui est en cours (guidage, note, tracé) n'est perdu. Un texte abandonné est gardé pour la fois suivante.
+function openAsk(got) {
+  const a = S.ask, d = $('#ask'); if (a.got !== got) a.text = ''; a.got = got; a.page = pageName();
+  d.innerHTML = askDialog(a); if (!d.open) d.showModal(); $('#ask-text').focus();
+}
+function askRead() {
+  const text = $('#ask-text').value.trim(), say = m => { $('#ask-msg').textContent = m; $('#ask-text').focus(); };
+  if (text.length < 5) return say('Écrivez votre demande en quelques mots.');
+  if (hasSecret(text, S.settings.gh.token)) return say('Ce texte contient ce qui ressemble à une clé d\'accès. Retirez-la avant d\'enregistrer.');
+  return text;
+}
+async function askPut(a) {
+  const at = Date.now(); S.asks.push({ id: uid(), ref: nextRef(S.asks, at), title: titleOf(a.text), status: 'soumise', reply: '', ...a, createdAt: at, updatedAt: at });
+  S.ask.text = ''; await saveAsks(); $('#ask').close(); return S.asks[S.asks.length - 1].ref;
+}
+async function askShare(id, text, sent) {
+  const a = S.asks.find(x => x.id === id);
+  if (navigator.share) { try { await navigator.share({ text: text(a) }); } catch (e) { if (e.name !== 'AbortError') toast('Le partage n\'a pas marché. Réessayez.'); return; } }
+  else { try { await navigator.clipboard.writeText(text(a)); toast('Message copié : collez-le dans un message ou un mail.'); } catch (e) { return toast('La copie n\'a pas marché. Essayez depuis l\'iPhone.'); } }
+  if (sent) { a.sentAt = a.updatedAt = Date.now(); await saveAsks(); render(); }
+}
+
 // Fiche d'aide de la page affichée ; null là où un toucher de trop ferait perdre une saisie en cours.
 const helpWho = () => ({ foot: shownTypes().some(onFoot), run: shownTypes().some(k => TYPES[k].run), bike: hasBikes(), vtt: shownTypes().includes('vtt') });
 function helpFor(t) {
@@ -2789,6 +2832,7 @@ function helpFor(t) {
   return { idees: { loop: onFoot(ideaType()) ? 'mesure' : 'boucle', zone: 'zone', via: 'points' }[S.idea.how], parcours: 'parcours', velos: 'velos', reglages: '' }[S.tab] ?? null;
 }
 
+const BULB_BTN = `<button class="bulb" data-act="ask" aria-label="Proposer une amélioration" title="Proposer une amélioration">${$('#mapask').innerHTML}</button>`;      // la même ampoule que sur la carte
 function render(fit) {
   const t = S.sel && S.tracks.find(x => x.id === S.sel);
   if (S.sel && !t) S.sel = null;
@@ -2801,9 +2845,13 @@ function render(fit) {
   for (const b of document.querySelectorAll('#tabs button')) b.setAttribute('aria-current', String(!t && b.dataset.tab === S.tab));
   $('#tabs [data-tab=velos]').hidden = !hasBikes();
   const panel = $('#panel');
-  panel.innerHTML = S.note ? viewNote() : S.help === 'news' && help ? newsPage(helpWho()) : help ? helpHtml(S.help, helpWho()) : S.live ? viewLive() : S.picking ? viewPick() : S.drawing ? viewDraw() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.runOpen ? viewRuns() : S.segList ? viewSegments() : viewList();
+  panel.innerHTML = S.note ? viewNote() : S.help === 'news' && help ? newsPage(helpWho()) : S.help === 'asks' && help ? asksPage(S.asks, { home: !S.settings.gh.owner || isHome(S.settings.gh.owner), synced: !!S.settings.gh.token }) : help ? helpHtml(S.help, helpWho()) : S.live ? viewLive() : S.picking ? viewPick() : S.drawing ? viewDraw() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.runOpen ? viewRuns() : S.segList ? viewSegments() : viewList();
   const h1 = panel.querySelector('h1'), v = helpFor(t);
-  if (!help && v != null) { const links = panel.querySelector('.live-links'), b = `<button class="${links ? 'link' : 'helpbtn'}" data-act="help" data-v="${v}">Aide</button>`, top = panel.querySelector('.ph h1') || h1; const back = panel.querySelector('.back'); links ? links.insertAdjacentHTML('beforeend', b) : (back || top)?.insertAdjacentHTML('afterend', b); }
+  // L'aide et l'ampoule des demandes, en haut de chaque page ; pendant un guidage, de simples liens sous les gros boutons.
+  const links = panel.querySelector('.live-links'), back = panel.querySelector('.back'), top = back || panel.querySelector('.ph h1') || h1;
+  if (help) { if (S.help !== 'asks') panel.insertAdjacentHTML('beforeend', '<button class="btn block helpask" data-act="ask">Proposer une amélioration</button>'); }
+  else if (links) links.insertAdjacentHTML('beforeend', `<button class="link" data-act="help" data-v="${v}">Aide</button><button class="link" data-act="ask">Proposer une amélioration</button>`);
+  else top?.insertAdjacentHTML('afterend', `<span class="helps">${BULB_BTN}${v == null ? '' : `<button class="helpbtn" data-act="help" data-v="${v}">Aide</button>`}</span>`);
   if (fit) panel.scrollTop = 0;
   setTimeout(() => { map.invalidateSize(); drawTracks(fit); fillDfci(); fillReady(); if (help) return; if (t && !S.edit && !S.live) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
 }
@@ -2811,7 +2859,7 @@ function render(fit) {
 // Nouveautés : une fois par appareil, à l'ouverture. Jamais pendant un guidage (elles attendront) ni à une toute première installation.
 async function newsSeen() { if (S.settings.newsSeen === VERSION) return; S.settings.newsSeen = VERSION; await saveSettings().catch(() => {}); }
 function showNews(first) {
-  if (S.live || S.note) return;
+  if (S.live || S.note || $('#ask').open) return;
   const items = first ? [] : unseen(S.settings.newsSeen, helpWho());
   if (!items.length) return newsSeen();
   const d = $('#news'); d.innerHTML = newsDialog(items, helpWho());
@@ -2822,6 +2870,7 @@ function openTrack(id) { S.queue = S.f.diff === 'none' ? visible().map(t => t.id
 
 /* ---------- Événements ---------- */
 
+document.addEventListener('input', ev => { if (ev.target.id === 'ask-text') S.ask.text = ev.target.value; });
 document.addEventListener('input', ev => { if (ev.target.id === 'help-q') helpFilter($('#panel'), ev.target.value); });
 
 const ACTIONS = {
@@ -2913,6 +2962,27 @@ livegoal: el => { const b = S.live.block, v = el.dataset.v; if (v === b.goal) re
     if (!shownTypes().includes(S.idea.type)) S.idea.type = '';
     await saveProfil({ sports }); render();
   },
+  ask: () => openAsk(false),
+  askgot: () => openAsk(true),
+  askclose: () => $('#ask').close(),
+  asksave: async () => { const text = askRead(); if (!text) return; const ref = await askPut({ text, page: S.ask.page, version: VERSION, device: deviceName() }); toast(`Demande ${ref} enregistrée.`); if (S.help === 'asks' || (S.help == null && S.tab === 'reglages')) render(); },
+  askadd: async () => {
+    const text = askRead(); if (!text) return;
+    const m = readShared(text), from = $('#ask-from').value.trim();
+    if (!m) { $('#ask-msg').textContent = 'Ce message n\'est pas lisible. Copiez-le en entier.'; return; }
+    if (m.kind === 'reply') {
+      const a = S.asks.find(x => x.ref === m.ref && !x.d && !x.from); if (!a) { $('#ask-msg').textContent = `La demande ${m.ref} n'est pas sur cet appareil.`; return; }
+      Object.assign(a, { status: m.status, reply: m.reply, updatedAt: Date.now() }); S.ask.text = ''; await saveAsks(); $('#ask').close(); toast(`Réponse ajoutée à la demande ${m.ref}.`);
+    } else {
+      if (m.extRef && S.asks.some(x => !x.d && x.extRef === m.extRef && x.text === m.text)) { $('#ask-msg').textContent = 'Cette demande est déjà dans la liste.'; return; }
+      const { kind, ...more } = m; toast(`Demande reçue, gardée sous la référence ${await askPut({ ...more, from: from || 'un proche' })}.`);
+    }
+    render();
+  },
+  asks: () => { if ($('#ask').open) $('#ask').close(); ACTIONS.help({ dataset: { v: 'asks' } }); },
+  asksend: el => askShare(el.dataset.id, askText, true),
+  askreply: el => askShare(el.dataset.id, replyText),
+  askdel: async el => { const k = S.asks.findIndex(a => a.id === el.dataset.id), a = S.asks[k]; if (!confirm(`Retirer la demande ${a.ref} ?`)) return; S.asks[k] = { id: a.id, ref: a.ref, d: 1, createdAt: a.createdAt, updatedAt: Date.now() }; await saveAsks(); render(); },
   newsclose: () => $('#news').close(),
   help: el => { if ($('#news').open) $('#news').close(); if (S.help == null) S.helpTop = $('#panel').scrollTop; S.help = el.dataset.v; render(); $('#panel').scrollTop = 0; },
   helpclose: () => { S.help = null; render(); $('#panel').scrollTop = S.helpTop || 0; },
@@ -3180,6 +3250,7 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
     S.segs = (await db.getKV('segs')) || [];
     S.notes = (await db.getKV('notes')) || [];
     S.massifs = (await db.getKV('massifs')) || null;
+    S.asks = (await db.getKV('asks')) || [];
     const ht = await db.getKV('ht'); if (ht) { S.ht = ht.list; S.htSha = ht.sha; }
     const s = await db.getKV('settings'); if (s) S.settings = { ...S.settings, ...s, gh: { ...S.settings.gh, ...(s.gh || {}) } };
     first = !s && !S.tracks.length;

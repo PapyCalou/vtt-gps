@@ -3,6 +3,7 @@
 
 import { mergeSegments } from './segments.js';
 import { inSeason, addDays, localIso } from './ready.js';
+import { mergeAsks } from './asks.js';
 
 const API = 'https://api.github.com';
 
@@ -70,7 +71,7 @@ async function putMany(cfg, files, message) {
 }
 
 /**
- * L = { tracks, bikes, bikesAt, defaults, tombs, segs, notes, profil (sports choisis, ou rien), htSha, first (jamais synchronisé), setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs), setNotes(notes), setProfil(profil) }
+ * L = { tracks, bikes, bikesAt, defaults, tombs, segs, notes, asks (demandes), profil (sports choisis, ou rien), htSha, first (jamais synchronisé), setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs), setNotes(notes), setAsks(asks), setProfil(profil) }
  * Renvoie { down, up, del, segs } (segs : des segments ont été reçus).
  */
 export async function syncNow(cfg, L) {
@@ -132,6 +133,15 @@ export async function syncNow(cfg, L) {
   const nf = await gh(cfg, 'GET', 'notes.json'), rn = nf ? JSON.parse(b64d(nf.content)).notes || [] : [], mn = mergeSegments(rn, L.notes);
   if (stamp(mn) !== stamp(L.notes)) { await L.setNotes(rn); out.notes = true; }
   if (stamp(mn) !== stamp(rn)) await put(cfg, 'notes.json', { v: 1, notes: mn }, nf && nf.sha, 'Notes prises sur place');
+
+  // Demandes d'amélioration. Claude y écrit ses réponses : si le fichier change pendant l'envoi, on relit avant d'écrire, pour ne jamais en effacer une.
+  for (let tries = 0; ; tries++) {
+    const af = await gh(cfg, 'GET', 'demandes.json'), ra = af ? JSON.parse(b64d(af.content)).demandes || [] : [], ma = mergeAsks(ra, L.asks);
+    if (stamp(ma) !== stamp(L.asks)) { await L.setAsks(ma); L.asks = ma; out.asks = true; }
+    if (stamp(ma) === stamp(ra)) break;
+    try { await gh(cfg, 'PUT', 'demandes.json', { message: 'Demandes d\'amélioration', content: b64e(JSON.stringify({ v: 1, demandes: ma })), ...(af && { sha: af.sha }) }); break; }
+    catch (e) { if ((e.status !== 409 && e.status !== 422) || tries >= 2) throw e; }
+  }
 
   // Sports choisis : le choix le plus récent l'emporte, et un appareil neuf reprend celui de GitHub. La récupération Garmin lit aussi ce fichier.
   const pf = await gh(cfg, 'GET', 'profil.json'), rp = pf && JSON.parse(b64d(pf.content)), at = p => p?.updatedAt || 0;

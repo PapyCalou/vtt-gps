@@ -5,11 +5,12 @@
 // why : raison d'une interdiction (voir REASONS), ou ''.
 // mark résume les deux. Les segments de la version 3.10 n'ont que lui : apprécié valait dans le sens roulé, mis à part dans les deux.
 
+import { C } from './charte.js';
 import { hav, cumKm } from './geo.js';
 
 export const MARKS = {
-  like:  { label: 'Favori',        color: '#0b9e4f' },
-  avoid: { label: 'Interdit',      color: '#2b2b2b' },
+  like:  { label: 'Favori',        color: C.like },
+  avoid: { label: 'Interdit',      color: C.avoid },
 };
 
 /** Qualificatifs d'un segment : { champ: [[valeur, libellé]] }. `level` suit l'échelle de difficulté de l'application (LEVELS). */

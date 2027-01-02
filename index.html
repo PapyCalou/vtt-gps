@@ -33,6 +33,7 @@
       <button id="locate" data-act="locate" title="Me localiser" aria-label="Me localiser">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
       </button>
+      <button id="mapask" class="bulb only-mobile" data-act="ask" title="Proposer une amélioration" aria-label="Proposer une amélioration"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 21h4M8.5 15c-2-1.4-3-3.3-3-5.5a6.5 6.5 0 0 1 13 0c0 2.2-1 4.1-3 5.5z"/></svg></button>
       <button id="bare" class="btn" data-act="bare" hidden>Masquer les traces</button>
       <button id="notehere" class="btn primary only-mobile" data-act="note">Noter ici</button>
     </div>
@@ -42,6 +43,7 @@
 <input type="file" id="restore" hidden>
 <div id="toast" role="status"></div>
 <dialog id="garmin-send" aria-labelledby="garmin-send-t"></dialog>
+<dialog id="ask" aria-labelledby="ask-t"></dialog>
 <dialog id="news" aria-labelledby="news-t"></dialog>
 <div id="drop">Déposez vos fichiers GPX ici</div>
 <script src="vendor/leaflet/leaflet.js"></script>

@@ -1,7 +1,7 @@
 // Vérifie que chaque bouton ou réglage cité dans l'aide existe, écrit pareil, dans l'application : node outils/verifier-aide.mjs
 import { readFileSync } from 'node:fs';
 import { TOPICS } from '../js/help.js';
-const ui = ['js/app.js', 'js/geo.js', 'js/run.js', 'js/fit.js', 'js/segments.js', 'js/trainer.js', 'js/news.js', 'index.html'].map(f => readFileSync(new URL('../' + f, import.meta.url), 'utf8')).join('\n').replace(/\\'/g, '\'').replace(/&#39;/g, '\'').replace(/\u00a0/g, ' ');
+const ui = ['js/app.js', 'js/geo.js', 'js/run.js', 'js/fit.js', 'js/segments.js', 'js/trainer.js', 'js/news.js', 'js/asks.js', 'index.html'].map(f => readFileSync(new URL('../' + f, import.meta.url), 'utf8')).join('\n').replace(/\\'/g, '\'').replace(/&#39;/g, '\'').replace(/\u00a0/g, ' ');
 const ids = new Set(TOPICS.map(t => t.id)), COMPOSED = ['Modifier une copie du tracé'];      // assemblés par le code
 const GITHUB = ['Contents', 'Read and write', 'Impossible de partager la position'];      // écrits sur GitHub ou par Garmin Connect, pas dans l'application
 let bad = 0, n = 0;

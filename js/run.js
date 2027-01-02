@@ -5,15 +5,16 @@
 //   reps : [nombre, durée médiane en s] des fractions d'une séance programmée sur la montre.
 // `kind` (une clé de KINDS) est le type de séance choisi à la main ; sans lui, guessKind le propose.
 
+import { C } from './charte.js';
 import { hav, TYPES } from './geo.js';
 
 export const KINDS = {
-  ef:    { label: 'Endurance fondamentale', color: '#2b8a3e' },
-  long:  { label: 'Sortie longue',          color: '#1c6dd0' },
-  seuil: { label: 'Seuil',                  color: '#b35c00' },
-  frac:  { label: 'Fractionné',             color: '#c92a2a' },
-  vma:   { label: 'VMA',                    color: '#862e9c' },
-  race:  { label: 'Compétition',            color: '#1b1b1b' },
+  ef:    { label: 'Endurance fondamentale', color: C.ef },
+  long:  { label: 'Sortie longue',          color: C.long },
+  seuil: { label: 'Seuil',                  color: C.seuil },
+  frac:  { label: 'Fractionné',             color: C.frac },
+  vma:   { label: 'VMA',                    color: C.vma },
+  race:  { label: 'Compétition',            color: C.race },
 };
 export const isRun = t => !!TYPES[t.type].run;
 

@@ -1,7 +1,7 @@
 // Service worker : l'application s'ouvre même sans réseau (les fonds de carte, eux, demandent une connexion).
-const CACHE = 'vtt-gps-v59';
+const CACHE = 'vtt-gps-v60';
 const SHELL = ['./', 'index.html', 'app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/geo.js', 'js/gpx.js', 'js/db.js', 'js/sync.js', 'js/network.js', 'js/regions.js', 'js/segments.js', 'js/spurs.js', 'js/edit.js', 'js/zone.js', 'js/live.js', 'js/note.js', 'js/slope.js', 'js/arrows.js', 'js/prefs.js', 'js/dfci.js', 'js/trainer.js', 'js/run.js', 'js/fit.js', 'js/help.js', 'js/news.js', 'js/ready.js', 'data/regions.json', 'data/massifs-13.json', 'profiles/mtb.brf', 'profiles/gravel.brf', 'profiles/hiking-mountain.brf',
+  'js/app.js', 'js/geo.js', 'js/gpx.js', 'js/db.js', 'js/sync.js', 'js/network.js', 'js/regions.js', 'js/segments.js', 'js/spurs.js', 'js/edit.js', 'js/zone.js', 'js/live.js', 'js/note.js', 'js/slope.js', 'js/arrows.js', 'js/prefs.js', 'js/dfci.js', 'js/trainer.js', 'js/run.js', 'js/fit.js', 'js/help.js', 'js/news.js', 'js/asks.js', 'js/charte.js', 'js/ready.js', 'data/regions.json', 'data/massifs-13.json', 'profiles/mtb.brf', 'profiles/gravel.brf', 'profiles/hiking-mountain.brf',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css',
   'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 
