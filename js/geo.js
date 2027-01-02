@@ -6,6 +6,7 @@ export const TYPES = {
   route:  { label: 'Route',     color: '#1c6dd0', flat: 28,  climb: 1100, bike: true },
   rando:  { label: 'Randonnée', color: '#2b8a3e', flat: 4.5, climb: 500,  bike: false },
   trail:  { label: 'Trail',     color: '#0b7285', flat: 10,  climb: 900,  bike: false, run: true },
+  course: { label: 'Course à pied', color: '#b5179e', flat: 10.5, climb: 1000, bike: false, run: true, town: true },      // town : ville, pistes cyclables et goudron acceptés
 };
 
 export const LEVELS = [
