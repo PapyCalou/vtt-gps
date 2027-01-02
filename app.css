@@ -263,6 +263,14 @@ body.noting #panel .btn.block { padding: 16px; margin-top: 8px; font-size: 17px;
 .viapt.small { font-size: 11px; }
 .draw-tools { margin-bottom: 8px; }
 
+/* Sports choisis, type de séance, zones cardiaques */
+.sports, .kinds { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.sports .chip, .kinds .chip { min-height: 40px; }
+.zones > div { display: grid; grid-template-columns: 9.5em 1fr 3em 5em; gap: 8px; align-items: center; font-size: 13px; padding: 3px 0; }
+.zones i { height: 12px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.zones u { display: block; height: 100%; background: var(--accent); }
+.zones b { text-align: right; font-variant-numeric: tabular-nums; }
+#tabs button[hidden] { display: none; }
 /* Guidage en direct : gros chiffres et gros boutons, lisibles sur le guidon et utilisables avec des gants */
 body.live #panel { max-height: 62%; overflow-y: auto; }
 .live-state { font-size: 17px; font-weight: 700; padding: 10px 12px; border-radius: 10px; margin: 0 0 8px; color: #fff; background: #0a7d40; }

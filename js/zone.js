@@ -1,7 +1,7 @@
 // Tracé dans une zone dessinée : les voies OpenStreetMap de la zone forment un graphe, et l'itinéraire y est composé sur l'appareil,
 // sans jamais prendre deux fois la même voie, sauf un passage obligé (un « pont » du graphe) s'il n'existe pas d'autre chemin.
 
-import { hav } from './geo.js';
+import { TYPES, hav } from './geo.js';
 import { wayKind, isPaved, isStreet, resample, indexSegments, segmentsAt } from './segments.js';
 
 export const ZONE_MIN = 3, ZONE_MAX = 6;
@@ -65,12 +65,13 @@ const WORTH = {
   gravel: [[0.55, 1, 0.9, 0.5, 0.1],  [0.4, 0.7, 0.45, 0.15, 0]],
   route:  [[null, null, null, null, null], [0.1, 0.5, 0.9, 0.8, 0.3]],
   rando:  [[1, 0.75, 0.5, 0.1, 0],    [0.5, 0.35, 0.12, 0.02, 0]],
+  trail:  [[1, 0.7, 0.3, 0.05, 0],    [0.4, 0.25, 0.04, 0.01, 0]],
 };
 const KINDS = ['single', 'dfci', 'petite', 'dep', 'nat'];
 
 /** Ce que vaut une voie pour la pratique : { w, kind, road, street, one } ; null si elle est interdite ou impraticable. */
 export function wayOf(tags, type) {
-  const bike = type !== 'rando', own = bike ? tags.bicycle : tags.foot, h = tags.highway, text = Object.entries(tags).map(([k, v]) => `${k}=${v}`).join(' ');
+  const { bike } = TYPES[type], own = bike ? tags.bicycle : tags.foot, h = tags.highway, text = Object.entries(tags).map(([k, v]) => `${k}=${v}`).join(' ');
   if (/^(no|private)$/.test(own) || (!own && [tags.access, bike && tags.vehicle].some(v => /^(no|private)$/.test(v)))) return null;
   if (bike && (/^(sidewalk|crossing)$/.test(tags.footway) || (h === 'pedestrian' && own !== 'yes'))) return null;
   if (+(tags['mtb:scale'] || 0)?.toString()[0] >= 4 && bike) return null;
