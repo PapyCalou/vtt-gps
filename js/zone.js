@@ -94,7 +94,7 @@ export function riddenCells(tracks, z) {
   }
   return cells;
 }
-const isRidden = (cells, r) => {
+export const isRidden = (cells, r) => {
   const y = Math.floor(r[0] / 0.00022), x = Math.floor(r[1] / 0.0003);
   for (let a = y - 1; a <= y + 1; a++) for (let b = x - 1; b <= x + 1; b++) if (cells.has(a + ',' + b)) return true;
   return false;
