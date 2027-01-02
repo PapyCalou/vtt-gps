@@ -16,6 +16,9 @@ Application web personnelle pour gérer des traces GPS de VTT, gravel, route, ra
 - Fiches vélo, vélo par défaut par pratique, carnet d'entretien
 - Synchronisation facultative entre appareils via un dépôt GitHub privé
 
+Installation par une autre personne, avec ses propres comptes : guide `kit/index.html`, en ligne sur https://papycalou.github.io/vtt-gps/kit/.
+`kit/garmin_sync.py` est la copie exacte de `outils/garmin_sync.py` du dépôt de données : les recopier ensemble à chaque changement.
+
 Les traces ne sont pas stockées dans ce dépôt : elles restent sur l'appareil,
 et dans le dépôt privé choisi pour la synchronisation.
 
