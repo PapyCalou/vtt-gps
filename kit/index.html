@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Installer VTT-GPS chez soi</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f4c41">
+<link rel="icon" href="../icons/icon-192.png">
+<style>
+:root { --bg:#eef1ed; --surface:#fff; --ink:#14231f; --muted:#5d6b66; --line:#d6dcd6; --accent:#0f6b5c; --accent-ink:#fff; --warn:#8a4b00; color-scheme:light; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f1614; --surface:#18221f; --ink:#e8efec; --muted:#9aaaa4; --line:#2b3935; --accent:#3fb59f; --accent-ink:#06231d; --warn:#ffb866; color-scheme:dark; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif; -webkit-text-size-adjust:100%; }
+header { background:#0f4c41; color:#fff; padding:max(28px,env(safe-area-inset-top)) 16px 28px; }
+header > div, main { max-width:720px; margin:0 auto; }
+h1 { margin:0 0 8px; font-size:30px; line-height:1.15; }
+header p { margin:0; color:#dcebe6; }
+main { padding:8px 16px 64px; }
+h2 { font-size:21px; line-height:1.25; margin:40px 0 12px; }
+section.step { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:16px; margin:14px 0; }
+.step h3 { margin:0 0 4px; font-size:18px; }
+.where { margin:0 0 10px; color:var(--muted); font-size:14px; }
+ol, ul { padding-left:22px; margin:8px 0; } li { margin:6px 0; }
+a { color:var(--accent); } a.btn, button { display:inline-block; font:inherit; font-weight:600; border:1px solid var(--accent); background:var(--accent); color:var(--accent-ink); border-radius:9px; padding:9px 14px; margin:4px 6px 4px 0; text-decoration:none; cursor:pointer; }
+button.alt, a.alt { background:transparent; color:var(--accent); }
+a[aria-disabled=true] { opacity:.45; pointer-events:none; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+label { font-weight:600; } .fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px; }
+input[type=text] { width:100%; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:9px; }
+.done { display:flex; gap:10px; align-items:center; border-top:1px solid var(--line); margin-top:14px; padding-top:12px; }
+.done input { width:22px; height:22px; accent-color:var(--accent); flex:none; }
+code { background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:1px 5px; font-size:.9em; overflow-wrap:anywhere; }
+.warn { border-left:4px solid var(--warn); padding:2px 0 2px 12px; margin:12px 0; }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:12px; font-size:14px; }
+details { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin:8px 0; } summary { cursor:pointer; font-weight:600; }
+[role=status] { color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<header><div><h1>Installer VTT-GPS chez soi</h1>
+<p>Vos sorties arrivent de Garmin dans votre propre espace privé, puis sur votre iPhone. Comptez environ 30 minutes, avec un ordinateur pour les étapes 1 à 4, puis l'iPhone.</p></div></header>
+<main>
+
+<h2>Ce que vous allez avoir</h2>
+<ul>
+  <li><b>L'application</b> : une page web à installer sur l'iPhone. Elle est commune, mais ne contient aucune sortie.</li>
+  <li><b>Votre dépôt GitHub privé</b> : il garde vos sorties. Vous seul y avez accès.</li>
+  <li><b>Deux clés</b> que vous créez et saisissez vous-même : une pour lire Garmin, une pour que l'application lise votre dépôt. Ne les envoyez à personne, pas même à Claude.</li>
+</ul>
+
+<h2>Se faire aider par Claude</h2>
+<p>Collez ce message dans une nouvelle conversation. Claude connaîtra l'installation et saura la dépanner.</p>
+<pre id="prompt">Lis https://papycalou.github.io/vtt-gps/kit/CLAUDE.md puis https://papycalou.github.io/vtt-gps/kit/ et aide-moi à installer VTT-GPS, une étape à la fois. Ne me demande jamais mes clés ni mes mots de passe. Si tu ne peux pas ouvrir ces pages, dis-le-moi et je t'en collerai le contenu.</pre>
+<button class="alt" data-copy="prompt">Copier le message</button>
+
+<h2>Sur l'ordinateur</h2>
+
+<section class="step"><h3>1. Préparer le compte GitHub</h3>
+<ol>
+  <li>Créez un compte gratuit sur <a href="https://github.com/signup" target="_blank" rel="noopener">github.com</a>, ou connectez-vous au vôtre.</li>
+  <li>Validez votre adresse e-mail avec le message reçu : sans cela, la création des clés peut être bloquée.</li>
+  <li>Indiquez ici votre nom de compte. Il sert seulement à préparer les liens de cette page et reste dans ce navigateur.</li>
+</ol>
+<div class="fields"><div><label for="owner">Nom de compte GitHub</label><input type="text" id="owner" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
+<div><label for="repo">Nom du dépôt</label><input type="text" id="repo" value="vtt-gps-donnees" autocapitalize="off" autocomplete="off" spellcheck="false"></div></div>
+<p role="status" id="namemsg"></p>
+<div class="done"><input type="checkbox" id="c1"><label for="c1">Je suis connecté à GitHub et mon adresse est validée</label></div></section>
+
+<section class="step"><h3>2. Créer le dépôt privé</h3>
+<ol>
+  <li>Ouvrez la page ci-dessous. Le nom et « Private » sont déjà remplis.</li>
+  <li>Vérifiez que <b>Private</b> est bien choisi.</li>
+  <li>Activez <b>Add README</b> : sans ce fichier, l'étape suivante ne fonctionne pas.</li>
+  <li>Touchez <b>Create repository</b>.</li>
+</ol>
+<a class="btn" data-link="new" target="_blank" rel="noopener">Créer mon dépôt ↗</a>
+<div class="done"><input type="checkbox" id="c2"><label for="c2">Mon dépôt affiche « Private » et contient un README</label></div></section>
+
+<section class="step"><h3>3. Ajouter la récupération Garmin</h3>
+<p>Un seul fichier suffit. Le reste s'installe tout seul au premier passage.</p>
+<ol>
+  <li>Ouvrez la page ci-dessous. Le fichier est déjà rempli.</li>
+  <li>Vérifiez que son nom est <code>.github/workflows/garmin.yml</code>.</li>
+  <li>Touchez <b>Commit changes…</b>, puis confirmez sur la branche <code>main</code>.</li>
+</ol>
+<a class="btn" data-link="file" data-named target="_blank" rel="noopener">Ajouter le fichier ↗</a>
+<details><summary>La page s'ouvre vide ?</summary><p>Copiez le contenu, ouvrez la page sans contenu et collez-le.</p>
+<button class="alt" data-copy="yml">Copier le contenu</button><a class="btn alt" data-link="empty" data-named target="_blank" rel="noopener">Ouvrir la page vide ↗</a>
+<p><a href="garmin.yml" target="_blank">Voir le fichier</a></p></details>
+<div class="done"><input type="checkbox" id="c3"><label for="c3">« Sorties Garmin » apparaît dans l'onglet Actions de mon dépôt</label></div></section>
+
+<section class="step"><h3>4. Donner l'accès à Garmin</h3>
+<ol>
+  <li>Ouvrez la page des clés Garmin et connectez-vous avec le compte de votre montre.</li>
+  <li>Touchez <b>Create Key</b>, acceptez les conditions et choisissez une durée d'<b>un an</b>.</li>
+  <li>Touchez <b>Create</b>, puis copiez la clé. <b>Elle ne s'affiche qu'une fois.</b></li>
+  <li>Ouvrez la page du secret GitHub. Dans <b>Name</b>, mettez exactement <code id="sname">GARMIN_PERSONAL_API_KEY</code>.</li>
+  <li>Collez la clé dans <b>Secret</b>, puis touchez <b>Add secret</b>.</li>
+</ol>
+<a class="btn" href="https://connect.garmin.com/app/settings/personalApiToken" target="_blank" rel="noopener">Clés Garmin ↗</a>
+<button class="alt" data-copy="sname">Copier le nom du secret</button>
+<a class="btn" data-link="secret" data-named target="_blank" rel="noopener">Secret GitHub ↗</a>
+<div class="warn"><p>Ne collez cette clé nulle part ailleurs : ni dans un fichier du dépôt, ni dans une conversation.</p></div>
+<div class="done"><input type="checkbox" id="c4"><label for="c4">Le secret apparaît dans la liste de GitHub</label></div></section>
+
+<h2>Sur l'iPhone</h2>
+
+<section class="step"><h3>5. Installer l'application et choisir ses sports</h3>
+<p class="where">À faire avant l'étape 6 : Safari et l'application installée ne partagent pas leurs réglages.</p>
+<ol>
+  <li>Dans <b>Safari</b>, ouvrez <a href="https://papycalou.github.io/vtt-gps/" target="_blank" rel="noopener">papycalou.github.io/vtt-gps</a>.</li>
+  <li>Touchez <b>Partager</b>, puis <b>Sur l'écran d'accueil</b>, puis <b>Ajouter</b>. Selon la version d'iOS, Partager se trouve dans le menu « … ». Si « Ouvrir comme app web » est proposé, laissez-le activé.</li>
+  <li>Fermez Safari et ouvrez l'application <b>avec sa nouvelle icône</b>.</li>
+  <li>Sous « Quels sports pratiquez-vous ? », touchez d'abord <b>Trail</b> et <b>Course à pied</b> (si elle est proposée), puis touchez tous les autres sports déjà choisis pour les retirer.</li>
+  <li>Touchez <b>C'est bon</b>.</li>
+</ol>
+<div class="done"><input type="checkbox" id="c5"><label for="c5">L'application s'ouvre par son icône et la rubrique Vélos a disparu</label></div></section>
+
+<section class="step"><h3>6. Relier l'application à votre dépôt</h3>
+<ol>
+  <li>Ouvrez ce guide sur l'iPhone et touchez le bouton ci-dessous, connecté à GitHub.</li>
+  <li>Dans <b>Repository access</b>, choisissez <b>Only select repositories</b>, puis votre dépôt, et lui seul.</li>
+  <li>Dans <b>Permissions</b>, vérifiez que <b>Contents</b> est sur <b>Read and write</b>.</li>
+  <li>Touchez <b>Generate token</b> et copiez la clé. Elle ne s'affiche qu'une fois.</li>
+  <li>Dans l'application, ouvrez <b>Réglages</b>, puis « Synchronisation ». Saisissez le compte, le dépôt et la clé.</li>
+  <li>Touchez <b>Synchroniser maintenant</b> et attendez « Synchronisé ».</li>
+</ol>
+<a class="btn" data-link="token" target="_blank" rel="noopener">Créer la clé GitHub ↗</a>
+<div class="done"><input type="checkbox" id="c6"><label for="c6">L'application affiche « Synchronisé »</label></div></section>
+
+<section class="step"><h3>7. Récupérer les sorties</h3>
+<ol>
+  <li>Dans <b>Réglages</b>, touchez <b>Récupérer mes sorties Garmin</b>.</li>
+  <li>Attendez une à cinq minutes. Les 40 sorties les plus récentes de l'année écoulée arrivent d'abord.</li>
+  <li>S'il en reste, touchez de nouveau le bouton, ou laissez faire : un passage a lieu toutes les 3 heures environ, de jour.</li>
+  <li>Ouvrez <b>Sorties</b>, puis <b>Statistiques</b>.</li>
+</ol>
+<p>Seuls les sports choisis à l'étape 5 sont repris, selon le profil utilisé sur la montre : le profil <b>Trail</b> pour le trail. Si « Course à pied » n'est pas encore proposée dans l'application, ces sorties restent dans Garmin. Elles arriveront quand vous l'ajouterez dans Réglages.</p>
+<div class="done"><input type="checkbox" id="c7"><label for="c7">Mes sorties sont dans l'application</label></div></section>
+
+<h2>Ensuite, si vous le souhaitez</h2>
+<details><summary>Reprendre tout l'historique, au-delà d'un an</summary><ol>
+  <li>Ouvrez la page du transfert et touchez <b>Run workflow</b>.</li>
+  <li>Indiquez la date de départ, par exemple <code>2015-01-01</code>, et <code>100</code> comme maximum.</li>
+  <li>La date est retenue : les passages suivants continuent seuls, 40 sorties à la fois.</li></ol>
+  <a class="btn" data-link="actions" data-named target="_blank" rel="noopener">Page du transfert ↗</a></details>
+<details><summary>Utiliser aussi l'application sur un ordinateur</summary><p>Ouvrez la même adresse, puis refaites l'étape 6 avec une seconde clé. Chaque navigateur garde sa propre copie : utilisez toujours le même. Vos sports et vos sorties arrivent à la première synchronisation.</p></details>
+
+<h2>Une fois par an : renouveler les clés</h2>
+<p>Notez un rappel dans votre calendrier, dans onze mois. Garmin prévient aussi par e-mail environ une semaine avant.</p>
+<ol>
+  <li><b>Clé Garmin</b> : créez-en une nouvelle comme à l'étape 4, puis remplacez la valeur du secret <a data-link="secrets" data-named target="_blank" rel="noopener">dans la liste des secrets</a>.</li>
+  <li><b>Clé GitHub</b> : <a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noopener">ouvrez vos clés</a>, touchez la vôtre, puis <b>Regenerate token</b>. Collez la nouvelle dans les réglages de l'application, sur chaque appareil.</li>
+</ol>
+<p>Une clé expirée n'efface rien : les sorties cessent seulement d'arriver. Si la récupération Garmin échoue, le passage apparaît en rouge sur GitHub.</p>
+
+<h2>En cas de problème</h2>
+<details><summary>La récupération échoue ou rien n'arrive</summary><p>Ouvrez <a data-link="journal" data-named target="_blank" rel="noopener">le compte rendu du dernier passage</a>.</p><ul>
+  <li><b>« Le secret GARMIN_PERSONAL_API_KEY est absent »</b> : refaites l'étape 4, en copiant le nom du secret.</li>
+  <li><b>Erreur 401 ou 403</b> : la clé Garmin est expirée ou mal copiée. Créez-en une nouvelle.</li>
+  <li><b>Aucun compte rendu</b> : regardez <a data-link="actions" data-named target="_blank" rel="noopener">les passages</a>. S'il n'y en a aucun, le fichier de l'étape 3 est mal placé.</li>
+  <li><b>Tout est vert, sans aucune sortie</b> : vérifiez que vos sports sont choisis dans Réglages, puis touchez « Synchroniser maintenant » avant de relancer.</li></ul></details>
+<details><summary>L'application affiche une erreur de synchronisation</summary><ul>
+  <li><b>« Clé GitHub refusée »</b> : la clé est mal copiée ou expirée.</li>
+  <li><b>« Dépôt introuvable »</b> ou <b>« Accès refusé »</b> : vérifiez le compte, le nom du dépôt, le dépôt choisi pour la clé et « Contents : Read and write ».</li></ul></details>
+<details><summary>L'application est vide</summary><p>Vous l'avez sans doute ouverte dans un autre navigateur, ou dans Safari au lieu de l'icône. Vos sorties sont toujours dans votre dépôt : refaites l'étape 6 à cet endroit.</p></details>
+<details><summary>Ce qui sort de votre espace privé</summary><p>Le point de départ de chaque sortie est envoyé au service d'adresses d'OpenStreetMap pour trouver la commune. Les fonds de carte et les calculs de parcours interrogent des services publics pour les zones affichées. Le script de récupération est repris à chaque passage depuis le dépôt de l'application, ce qui vous apporte les améliorations sans rien faire. Votre dépôt refuse de récupérer vos sorties s'il devient public.</p></details>
+</main>
+<script>
+const $ = s => document.querySelector(s), KEY = 'vtt-gps-kit';
+let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (_) { /* navigation privée */ }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (_) { /* navigation privée */ } };
+let yml = '';
+const ready = fetch('garmin.yml', { cache: 'no-cache' }).then(r => r.ok ? r.text() : '').then(t => { yml = t; links(); }).catch(() => {});
+
+function links() {
+  const owner = $('#owner').value.trim(), repo = $('#repo').value.trim(), e = encodeURIComponent;
+  const okOwner = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(owner), ok = okOwner && /^[A-Za-z0-9._-]+$/.test(repo);
+  const base = `https://github.com/${owner}/${repo}`, file = `${base}/new/main?filename=.github/workflows/garmin.yml`;
+  const to = {
+    new: `https://github.com/new?name=${e(repo || 'vtt-gps-donnees')}&visibility=private&description=${e('Mes sorties VTT-GPS')}`,
+    file: yml ? `${file}&value=${e(yml)}` : file, empty: file,
+    secret: `${base}/settings/secrets/actions/new`, secrets: `${base}/settings/secrets/actions`,
+    actions: `${base}/actions/workflows/garmin.yml`, journal: `${base}/blob/main/garmin/journal.md`,
+    token: `https://github.com/settings/personal-access-tokens/new?name=VTT-GPS&description=${e('Application VTT-GPS, un seul dépôt')}&expires_in=365&contents=write`,
+  };
+  for (const a of document.querySelectorAll('[data-link]')) {
+    const off = a.hasAttribute('data-named') && !ok;
+    if (off) { a.removeAttribute('href'); a.setAttribute('aria-disabled', 'true'); } else { a.href = to[a.dataset.link]; a.removeAttribute('aria-disabled'); }
+  }
+  $('#namemsg').textContent = ok ? `Les liens de cette page mènent à ${owner}/${repo}.` : owner ? 'Ce nom ne convient pas : indiquez le nom de compte seul, sans adresse ni espace.' : 'Les liens des étapes 3 et 4 s\'activent quand le nom est rempli.';
+}
+for (const id of ['owner', 'repo']) { const i = $('#' + id); if (saved[id]) i.value = saved[id]; i.addEventListener('input', () => { saved[id] = i.value.trim(); save(); links(); }); }
+for (const c of document.querySelectorAll('.done input')) { c.checked = !!saved[c.id]; c.addEventListener('change', () => { saved[c.id] = c.checked; save(); }); }
+for (const b of document.querySelectorAll('[data-copy]')) b.addEventListener('click', async () => {
+  const label = b.textContent; if (b.dataset.copy === 'yml') await ready;
+  const text = b.dataset.copy === 'yml' ? yml : $('#' + b.dataset.copy).textContent;
+  try { if (!text) throw 0; await navigator.clipboard.writeText(text); b.textContent = 'Copié'; } catch (_) { b.textContent = 'Copie impossible : sélectionnez le texte'; }
+  setTimeout(() => { b.textContent = label; }, 2500);
+});
+links();
+</script>
+</body>
+</html>
