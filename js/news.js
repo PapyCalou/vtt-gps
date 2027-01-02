@@ -7,9 +7,12 @@
 // Simple correction : pas d'entrée, donc aucun écran. Puis lancer : node outils/verifier-nouveautes.mjs
 import { topicsFor } from './help.js';
 
-export const VERSION = '3.58';
+export const VERSION = '3.59';
 
 export const NEWS = [
+  { v: '3.59', date: '2027-01-02', items: [
+    { title: 'Proposer une amélioration', text: 'Une idée, un défaut ? Touchez l\'ampoule en haut de la page et dites-le. Vos demandes et leurs réponses sont dans « Réglages ».', help: 'demandes' },
+    { title: 'Plus lisible dehors', text: 'Textes plus foncés et boutons plus grands, pour le plein soleil et les gants.' }] },
   { v: '3.58', date: '2027-01-02', items: [
     { title: 'Les nouveautés s\'affichent ici', text: 'Après une mise à jour importante, cet écran vous dit une seule fois ce qui a changé. Vous le retrouvez dans « Réglages ».', help: 'nouveau' }] },
   { v: '3.57', date: '2027-01-02', items: [

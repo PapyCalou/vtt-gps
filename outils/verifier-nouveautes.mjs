@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { VERSION, NEWS, rank } from '../js/news.js';
 import { TOPICS } from '../js/help.js';
 const read = f => readFileSync(new URL('../' + f, import.meta.url), 'utf8'), bad = [];
-const ui = ['js/app.js', 'js/geo.js', 'js/help.js', 'index.html'].map(read).join('\n').replace(/\\'/g, '\'').replace(/\u00a0/g, ' ');
+const ui = ['js/app.js', 'js/geo.js', 'js/help.js', 'js/asks.js', 'index.html'].map(read).join('\n').replace(/\\'/g, '\'').replace(/\u00a0/g, ' ');
 if (!read('sw.js').includes(`'vtt-gps-v${VERSION.split('.')[1]}'`)) bad.push(`sw.js : le cache ne correspond pas à la version ${VERSION}`);
 if (rank(NEWS[0].v) > rank(VERSION)) bad.push(`VERSION (${VERSION}) est plus ancienne que la première entrée (${NEWS[0].v})`);
 NEWS.forEach((n, k) => {
