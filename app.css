@@ -271,3 +271,17 @@ body.noting #panel .btn.block { padding: 16px; margin-top: 8px; font-size: 17px;
 .zones u { display: block; height: 100%; background: var(--accent); }
 .zones b { text-align: right; font-variant-numeric: tabular-nums; }
 #tabs button[hidden] { display: none; }
+/* Guidage en direct : gros chiffres et gros boutons, lisibles sur le guidon et utilisables avec des gants */
+body.live #panel { max-height: 62%; overflow-y: auto; }
+.live-state { font-size: 17px; font-weight: 700; padding: 10px 12px; border-radius: 10px; margin: 0 0 8px; color: #fff; background: #0a7d40; }
+.live-state.off { background: #b3261e; }
+.live-state.wait { background: #4a5a55; }
+.live-nums { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0 0 10px; font-size: 15px; }
+.live-nums b { font: 700 32px/1 var(--num); font-variant-numeric: tabular-nums; }
+.live-main { margin-top: 10px; position: sticky; bottom: 0; background: var(--bg); padding: 6px 0; }
+.live-main .btn { flex: 1; min-height: 52px; justify-content: center; font-size: 16px; }
+.live-opts { display: grid; gap: 8px; margin: 8px 0; }
+.live-opts button { display: grid; gap: 2px; text-align: left; border: 2px solid var(--line); background: var(--surface); border-radius: 10px; padding: 10px 12px; }
+.live-opts button[aria-pressed="true"] { border-color: #7b2cbf; box-shadow: inset 5px 0 0 #7b2cbf; padding-left: 16px; }
+.live-opts span { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+body.live .row .link { padding: 8px 14px 0 0; min-height: 40px; }

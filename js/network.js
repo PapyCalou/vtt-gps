@@ -163,6 +163,15 @@ function pathEdges(net, tree, target) {
   return out.reverse();
 }
 
+/** Tous les chemins depuis un nœud, calculés une fois : km(dst), longueur (infinie si rien n'y mène), et to(dst), le chemin. */
+export function pathsFrom(net, src) {
+  const tree = dijkstra(net, src);
+  return {
+    km: dst => (isFinite(tree.dist[dst]) ? tree.real[dst] / 1000 : Infinity),
+    to: dst => (src === dst || !isFinite(tree.dist[dst]) ? null : [src, ...pathEdges(net, tree, dst).map(e => net.to[e])].map(n => [net.lat[n], net.lon[n], net.ele[n]])),
+  };
+}
+
 /** Bonus des kilomètres appréciés et malus des kilomètres mis à part, en parts de la longueur totale. */
 export const markScore = (like, avoid) => avoid * 3 - Math.min(like, 0.4) * 0.8;
 
