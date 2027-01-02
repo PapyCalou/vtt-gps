@@ -34,11 +34,12 @@ PROFIL = ROOT / "profil.json"                   # écrit par l'application : spo
 TYPES = {
     "mountain_biking": "vtt", "enduro_mtb": "vtt", "downhill_biking": "vtt", "e_bike_mountain": "vtt", "e_enduro_mtb": "vtt",
     "gravel_cycling": "gravel", "cyclocross": "gravel", "bikepacking": "gravel",
-    "trail_running": "trail",
+    "trail_running": "trail", "ultra_run": "trail",
+    "running": "course", "street_running": "course", "track_running": "course",      # le tapis de course n'a pas de trace
     "road_biking": "route", "cycling": "route", "e_bike_fitness": "route", "recumbent_cycling": "route", "bike_touring": "route",
 }
 AVEC_VELO = {"vtt", "gravel", "route"}
-COURSE = {"trail"}              # pratiques à pied dont on garde aussi la fréquence cardiaque et la vitesse ascensionnelle
+COURSE = {"trail", "course"}              # pratiques à pied dont on garde aussi la fréquence cardiaque et la vitesse ascensionnelle
 SPORTS_DEFAUT = ["vtt", "gravel", "route"]      # tant que l'application n'a pas enregistré de choix
 
 
