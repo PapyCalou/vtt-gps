@@ -70,8 +70,12 @@ async function putMany(cfg, files, message) {
   }
 }
 
+const shotPath = id => `captures/${id}.jpg`;
+/** Image jointe à une demande écrite sur un autre appareil, ou null. */
+export async function getShot(cfg, id) { const f = await gh(cfg, 'GET', shotPath(id)); return f?.content ? 'data:image/jpeg;base64,' + f.content.replace(/\s/g, '') : null; }
+
 /**
- * L = { tracks, bikes, bikesAt, defaults, tombs, segs, notes, asks (demandes), profil (sports choisis, ou rien), htSha, first (jamais synchronisé), setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs), setNotes(notes), setAsks(asks), setProfil(profil) }
+ * L = { tracks, bikes, bikesAt, defaults, tombs, segs, notes, asks (demandes), shots (images jointes à envoyer ou à retirer : { list: [{ id, d }], read(id), done(x) }), profil (sports choisis, ou rien), htSha, first (jamais synchronisé), setHt(liste, sha), putTrack(t), delTrack(id), setBikes(bikes, at, defaults), setSegs(segs), setNotes(notes), setAsks(asks), setProfil(profil) }
  * Renvoie { down, up, del, segs } (segs : des segments ont été reçus).
  */
 export async function syncNow(cfg, L) {
@@ -133,6 +137,16 @@ export async function syncNow(cfg, L) {
   const nf = await gh(cfg, 'GET', 'notes.json'), rn = nf ? JSON.parse(b64d(nf.content)).notes || [] : [], mn = mergeSegments(rn, L.notes);
   if (stamp(mn) !== stamp(L.notes)) { await L.setNotes(rn); out.notes = true; }
   if (stamp(mn) !== stamp(rn)) await put(cfg, 'notes.json', { v: 1, notes: mn }, nf && nf.sha, 'Notes prises sur place');
+
+  // Copies d'écran jointes aux demandes, envoyées avant elles. Un échec ne bloque pas le reste : l'image attend la prochaine fois.
+  for (const x of L.shots.list) {
+    try {
+      const path = shotPath(x.id), cur = await gh(cfg, 'GET', path), data = !x.d && !cur && await L.shots.read(x.id);
+      if (x.d && cur) await gh(cfg, 'DELETE', path, { message: 'Image d\'une demande retirée', sha: cur.sha });
+      if (data) await gh(cfg, 'PUT', path, { message: 'Image jointe à une demande', content: data.split(',')[1] });
+      await L.shots.done(x);
+    } catch (e) { out.shotErr = true; console.warn('Image jointe non envoyée', e); }
+  }
 
   // Demandes d'amélioration. Claude y écrit ses réponses : si le fichier change pendant l'envoi, on relit avant d'écrire, pour ne jamais en effacer une.
   for (let tries = 0; ; tries++) {

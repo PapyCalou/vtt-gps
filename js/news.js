@@ -1,15 +1,21 @@
 // Nouveautés : ce que chaque personne voit une fois après une mise à jour, et retrouve dans Réglages.
 //
-// À CHAQUE VERSION : changer VERSION ici et le nom du cache dans sw.js (3.59 -> vtt-gps-v59).
+// À CHAQUE VERSION : changer VERSION ici, BUILD en tête de js/app.js et le nom du cache dans sw.js (3.59 -> vtt-gps-v59).
 // Si la version change quelque chose que la personne peut voir ou faire, ajouter EN TÊTE de NEWS une entrée :
 //   { v: '3.59', date: '2027-01-03', items: [{ title: 'Ce qui est nouveau', text: 'À quoi cela sert et où toucher, en une ou deux phrases.', help: 'boucle', only: 'vtt' }] }
 //   help (facultatif) : fiche d'aide de js/help.js ouverte par « Comment faire » ; only (facultatif) : 'foot', 'run', 'bike' ou 'vtt', comme dans l'aide.
 // Simple correction : pas d'entrée, donc aucun écran. Puis lancer : node outils/verifier-nouveautes.mjs
 import { topicsFor } from './help.js';
 
-export const VERSION = '3.62';
+export const VERSION = '3.64';
 
 export const NEWS = [
+  { v: '3.64', date: '2027-01-02', items: [
+    { title: 'La carte garde votre zoom', text: 'Zoomez sur un endroit, puis touchez « Modifier le tracé », « Noter un passage » ou « Marquer un segment » : la carte ne bouge plus.', help: 'parcours' },
+    { title: 'Le segment choisi ressort', text: 'Touchez un segment dans la liste : il est entouré de noir sur la carte. Touchez la carte pour l\'effacer. La bande jaune DFCI est plus fine.', help: 'segments' },
+    { title: 'Une image avec vos demandes', text: 'Dans la fenêtre de l\'ampoule, touchez « Joindre une copie d\'écran » pour montrer ce que vous voyez.', help: 'demandes' }] },
+  { v: '3.63', date: '2027-01-02', items: [
+    { title: 'Mises à jour plus sûres', text: 'Quand une nouvelle version est prête, un bandeau le dit. Touchez « Mettre à jour » : la page et le tracé en cours sont gardés.', help: 'nouveau' }] },
   { v: '3.62', date: '2027-01-02', items: [
     { title: 'Le sens du tracé, même en le modifiant', text: 'Dans « Modifier le tracé » et « Noter un passage », des flèches montrent dans quel sens vous roulerez, y compris sur le nouveau chemin.', help: 'parcours' }] },
   { v: '3.61', date: '2027-01-02', items: [
