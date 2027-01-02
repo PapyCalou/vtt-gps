@@ -1081,8 +1081,8 @@ function sendGarmin(t) {
   const d = $('#garmin-send');
   d.innerHTML = `<h2 id="garmin-send-t">Envoyer vers Garmin</h2>
   ${IOS ? `<p>L'iPhone ne propose pas Garmin Connect directement : le fichier passe par l'application Fichiers.</p>
-  <ol><li>Touchez le bouton vert, puis <b>« Enregistrer dans Fichiers »</b>. Choisissez un dossier et validez.</li>
-    <li>Ouvrez l'application <b>Fichiers</b> et retrouvez <b>${esc(slug(t.name))}.gpx</b>.</li>
+  <ol><li>Touchez le bouton vert, puis <b>« Enregistrer dans Fichiers »</b>. Choisissez <b>« Sur mon iPhone »</b>, pas OneDrive, et validez.</li>
+    <li>Ouvrez l'application <b>Fichiers</b> (pas OneDrive) et retrouvez <b>${esc(slug(t.name))}.gpx</b>.</li>
     <li>Appuyez longuement dessus, puis touchez <b>« Partager »</b>.</li>
     <li>Choisissez <b>« Connect »</b>, au besoin au bout de la rangée, sous « Plus ».</li>
     <li>Enregistrez le parcours, puis envoyez-le vers votre montre ou votre compteur.</li></ol>
