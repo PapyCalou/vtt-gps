@@ -1072,6 +1072,33 @@ async function shareTrack(t) {
   toast('Partage direct indisponible ici : le fichier GPX a été téléchargé.');
 }
 
+// Sur iPhone, Garmin Connect n'apparaît jamais dans le partage ouvert par une application web, quel que soit le type déclaré :
+// il ne prend un GPX que depuis Fichiers (constaté par Papy). La fenêtre reste ouverte derrière le partage pour montrer la suite.
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+let garminTrack = null;
+function sendGarmin(t) {
+  garminTrack = t;
+  const d = $('#garmin-send');
+  d.innerHTML = `<h2 id="garmin-send-t">Envoyer vers Garmin</h2>
+  ${IOS ? `<p>L'iPhone ne propose pas Garmin Connect directement : le fichier passe par l'application Fichiers.</p>
+  <ol><li>Touchez le bouton vert, puis <b>« Enregistrer dans Fichiers »</b>. Choisissez <b>« Sur mon iPhone »</b>, pas OneDrive, et validez.</li>
+    <li>Ouvrez l'application <b>Fichiers</b> (pas OneDrive) et retrouvez <b>${esc(slug(t.name))}.gpx</b>.</li>
+    <li>Appuyez longuement dessus, puis touchez <b>« Partager »</b>.</li>
+    <li>Choisissez <b>« Connect »</b>, au besoin au bout de la rangée, sous « Plus ».</li>
+    <li>Enregistrez le parcours, puis envoyez-le vers votre montre ou votre compteur.</li></ol>
+  <div class="row"><button class="btn primary" data-act="garminfile">Enregistrer le fichier</button><button class="btn" data-act="garminclose">Fermer</button></div>`
+  : `<ol><li>Téléchargez le fichier.</li>
+    <li>Ouvrez vos parcours sur le site de Garmin et touchez <b>« Importer »</b>.</li>
+    <li>Choisissez <b>${esc(slug(t.name))}.gpx</b> dans vos téléchargements et enregistrez le parcours.</li>
+    <li>Envoyez-le vers votre montre ou votre compteur.</li></ol>
+  <div class="row"><button class="btn primary" data-act="garminfile">Télécharger le fichier</button><a class="btn" href="https://connect.garmin.com/modern/courses" target="_blank" rel="noopener">Mes parcours ↗</a><button class="btn" data-act="garminclose">Fermer</button></div>`}`;
+  d.showModal();
+}
+function garminFile() {
+  if (IOS) return shareTrack(garminTrack);
+  const f = gpxFile(garminTrack); download(f, f.name);
+}
+
 function backup() {
   const s = { ...S.settings, gh: { ...S.settings.gh, token: '' }, orsKey: '' };
   download(new Blob([JSON.stringify({ app: 'vtt-gps', v: 1, date: new Date().toISOString(), tracks: S.tracks, bikes: S.bikes, segs: S.segs, notes: S.notes, settings: s })], { type: 'application/json' }),
@@ -1380,7 +1407,7 @@ function viewDetail(t) {
   <div class="box"><p class="muted small">Votre position sur le tracé, la distance restante et une alerte si vous vous en écartez, tant que l'écran est allumé.</p>
     <button class="btn primary" data-act="live">Suivre en direct</button></div>` : ''}
   <h2>Envoyer vers le GPS</h2>
-  <div class="row"><button class="btn primary" data-act="share">Envoyer vers Garmin / partager</button><button class="btn" data-act="dl">Télécharger le .GPX</button></div>
+  <div class="row"><button class="btn primary" data-act="garminsend">Envoyer vers Garmin</button><button class="btn" data-act="share">Partager</button><button class="btn" data-act="dl">Télécharger le .GPX</button></div>
   <h2>Point de départ</h2>
   <div class="box"><p><b>${esc(t.startLabel || t.sector)}</b></p><p class="muted small">GPS : ${p0[0].toFixed(5)}, ${p0[1].toFixed(5)}</p>
     <div class="row"><a class="btn" href="https://maps.apple.com/?daddr=${ll}&dirflg=d" target="_blank" rel="noopener">Plans</a><a class="btn" href="https://www.google.com/maps/dir/?api=1&destination=${ll}" target="_blank" rel="noopener">Google Maps</a><a class="btn" href="https://waze.com/ul?ll=${ll}&navigate=yes" target="_blank" rel="noopener">Waze</a></div></div>
@@ -2571,7 +2598,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.52 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
+  <p class="muted small">VTT-GPS version 3.54 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
 }
 
 // Fiche d'aide de la page affichée ; null là où un toucher de trop ferait perdre une saisie en cours.
@@ -2667,7 +2694,10 @@ livegoal: el => { const b = S.live.block, v = el.dataset.v; if (v === b.goal) re
   livewhy: el => { const b = S.live.block; b.why = b.why === el.dataset.v ? '' : el.dataset.v; render(); },
   livetake: () => liveTake(),
   livesound: () => { const l = S.live; l.sound = !l.sound; if (l.sound) say('Voix activée.'); else globalThis.speechSynthesis?.cancel(); render(); },
-  liveshare: () => shareTrack(S.live),
+  liveshare: () => sendGarmin(S.live),
+  garminsend: () => sendGarmin(S.tracks.find(t => t.id === S.sel)),
+  garminfile: () => garminFile(),
+  garminclose: () => $('#garmin-send').close(),
   locate: () => S.live ? liveCenter() : S.picking ? pickLocate() : S.drawing ? drawLocate() : locate(),
   draw: () => openDraw(),
   drawok: () => closeDraw(true),
