@@ -28,6 +28,7 @@ ETAT = ROOT / "garmin" / "etat.json"
 JOURNAL = ROOT / "garmin" / "journal.md"
 DEMANDE = ROOT / "garmin" / "demande.json"      # déposée par l'application (bouton « Récupérer mes sorties Garmin »)
 REPONSE = ROOT / "garmin" / "reponse.json"      # lue par l'application, qui attend la fin de la récupération
+MASSIFS = ROOT / "massifs.json"                 # accès aux massifs forestiers, lu par l'application
 PROFIL = ROOT / "profil.json"                   # écrit par l'application : sports choisis dans ses réglages
 
 # Type d'activité Garmin -> type de sortie VTT-GPS. Les activités absentes de cette table sont ignorées.
@@ -468,7 +469,32 @@ def repondre(ok, message="", ajoutees=0, restantes=0, erreurs=0, seances=0):
                                    "restantes": restantes, "erreurs": erreurs, "seances": seances}, ensure_ascii=False), "utf-8")
 
 
+def relever_massifs(maintenant=None, ouvrir=urllib.request.urlopen):
+    """Accès aux massifs des Bouches-du-Rhône, aujourd'hui et demain, de juin à septembre. Un échec n'arrête jamais le reste."""
+    jour = ((maintenant or datetime.now(timezone.utc)) + timedelta(hours=2)).date()      # heure d'été en France
+    jours = [j for j in (jour, jour + timedelta(days=1)) if 6 <= j.month <= 9]
+    if not jours:
+        return
+    try:
+        avant = json.loads(MASSIFS.read_text("utf-8"))["13"]
+    except (OSError, ValueError, KeyError, TypeError):
+        avant = {}
+    apres = {j.isoformat(): avant[j.isoformat()] for j in jours if j.isoformat() in avant}
+    for j in jours:
+        try:
+            demande = urllib.request.Request(f"https://www.risque-prevention-incendie.fr/static/13/import_data/{j:%Y%m%d}.json", headers={"User-Agent": "VTT-GPS"})
+            with ouvrir(demande, timeout=20) as r:
+                niveaux = {k: int(v[0]) for k, v in json.loads(r.read())["massifs"].items()}
+            if niveaux:
+                apres[j.isoformat()] = niveaux
+        except Exception as e:      # pas encore publié, site en panne ou format changé : l'application dira « pas encore connu »
+            print(f"Massifs du {j} : {type(e).__name__}", file=sys.stderr)
+    if apres != avant:
+        MASSIFS.write_text(json.dumps({"13": apres}, separators=(",", ":")), "utf-8")
+
+
 def main():
+    relever_massifs()
     cle = os.environ.get("GARMIN_PERSONAL_API_KEY", "").strip()
     jour = date.today().isoformat()
     if not cle:

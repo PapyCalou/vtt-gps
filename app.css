@@ -333,3 +333,11 @@ body.live #panel .row.live-links { flex-wrap: wrap; gap: 0 12px; }
 #news li:first-child, .news li:first-child { border-top: 0; padding-top: 0; }
 .news li:last-child { padding-bottom: 0; }
 #news li p, .news li p { margin: 4px 0 0; line-height: 1.45; }
+
+/* Feu vert avant de partir */
+.ready dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0; font-size: 14px; }
+.ready dt { color: var(--muted); } .ready dd { margin: 0; font-weight: 600; }
+.ready .why { margin: 6px 0; padding-left: 20px; }
+.light { display: flex; align-items: center; gap: 10px; margin: 4px 0; font-size: 20px; }
+.light i { width: 20px; height: 20px; border-radius: 50%; background: #0a7d40; }
+.light.l1 i { background: #f08c00; border-radius: 4px; } .light.l2 i { background: #c8102e; border-radius: 0; transform: rotate(45deg) scale(.85); }

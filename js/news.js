@@ -7,9 +7,11 @@
 // Simple correction : pas d'entrée, donc aucun écran. Puis lancer : node outils/verifier-nouveautes.mjs
 import { topicsFor } from './help.js';
 
-export const VERSION = '3.58';
+export const VERSION = '3.59';
 
 export const NEWS = [
+  { v: '3.59', date: '2027-01-02', items: [
+    { title: 'Feu vert avant de partir', text: 'Ouvrez un parcours et choisissez le jour et l\'heure : météo, vent, coucher du soleil et, en été, accès aux massifs des Bouches-du-Rhône.', help: 'feuvert' }] },
   { v: '3.58', date: '2027-01-02', items: [
     { title: 'Les nouveautés s\'affichent ici', text: 'Après une mise à jour importante, cet écran vous dit une seule fois ce qui a changé. Vous le retrouvez dans « Réglages ».', help: 'nouveau' }] },
   { v: '3.57', date: '2027-01-02', items: [

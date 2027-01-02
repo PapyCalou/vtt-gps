@@ -2,6 +2,7 @@
 // Contenu du dépôt : index.json (sommaire, vélos), traces/<id>.json (une sortie par fichier), segments.json (segments appréciés ou mis à part) et seances.json (home trainer).
 
 import { mergeSegments } from './segments.js';
+import { inSeason, addDays, localIso } from './ready.js';
 
 const API = 'https://api.github.com';
 
@@ -140,6 +141,13 @@ export async function syncNow(cfg, L) {
   // 6. Séances de home trainer : écrites par la récupération Garmin, seulement lues ici.
   const hf = await gh(cfg, 'GET', 'seances.json');
   if (hf && hf.sha !== L.htSha) { await L.setHt(JSON.parse(b64d(hf.content)).seances || [], hf.sha); out.ht = true; }
+
+  // Accès aux massifs, relevé par la récupération Garmin : lu seulement en saison, ou la veille.
+  const day = localIso(new Date()).slice(0, 10);
+  if (inSeason(day) || inSeason(addDays(day, 1))) {
+    const mf = await gh(cfg, 'GET', 'massifs.json').catch(() => null);
+    if (mf) await L.setMassifs(JSON.parse(b64d(mf.content))['13'] || {});
+  }
   return out;
 }
 
