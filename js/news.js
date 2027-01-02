@@ -7,9 +7,13 @@
 // Simple correction : pas d'entrée, donc aucun écran. Puis lancer : node outils/verifier-nouveautes.mjs
 import { topicsFor } from './help.js';
 
-export const VERSION = '3.64';
+export const VERSION = '3.65';
 
 export const NEWS = [
+  { v: '3.65', date: '2027-01-02', items: [
+    { title: '« Idées » plus claire', text: 'Trois choix pour commencer : « Créer un parcours », « Partir d\'un tracé existant » ou « Choisir un parcours ». Chaque page ne demande que ce qui la concerne.', help: 'avant' },
+    { title: 'Créer un parcours point par point', text: 'Touchez « Créer un parcours », puis « Je place mes points ». La carte est vide, le tracé suit les chemins, et les kilomètres, la montée et le temps s\'ajoutent à chaque point.', help: 'tracer' },
+    { title: 'Modifier un tracé : Début, 1, 2, 3… Fin', text: 'Touchez le tracé pour « Début », la carte pour chaque point à suivre, puis de nouveau le tracé pour « Fin ». Cela marche aussi sur un parcours proposé.', help: 'parcours' }] },
   { v: '3.64', date: '2027-01-02', items: [
     { title: 'La carte garde votre zoom', text: 'Zoomez sur un endroit, puis touchez « Modifier le tracé », « Noter un passage » ou « Marquer un segment » : la carte ne bouge plus.', help: 'parcours' },
     { title: 'Le segment choisi ressort', text: 'Touchez un segment dans la liste : il est entouré de noir sur la carte. Touchez la carte pour l\'effacer. La bande jaune DFCI est plus fine.', help: 'segments' },

@@ -28,9 +28,9 @@ export async function prepareUpdate() {
 
 /** Ce qui serait perdu au rechargement : la page, la carte, les boucles proposées et la modification en cours. */
 export function snapshot(S, map) {
-  const e = S.edit, c = map.getCenter(), { tab, sel, mapOf, loopMap, idea, loops, loopSel, loopNote, pick } = S;
+  const e = S.edit, c = map.getCenter(), { tab, sel, mapOf, loopMap, idea, loops, loopSel, loopNote, pick, step } = S;
   return JSON.parse(JSON.stringify({ at: Date.now(), view: [[c.lat, c.lng], map.getZoom()],
-    S: { tab, sel, mapOf, loopMap, idea, loops, loopSel, loopNote, pick },
-    edit: e && { from: e.from, name: e.name, type: e.type, pts: e.pts, stats: e.stats, undo: e.undo, ...(e.rate || e.said ? {} : { a: e.a, b: e.b, via: e.via, cand: e.cand, tried: e.tried, ban: e.ban }) } }));
+    S: { tab, sel, mapOf, loopMap, idea, loops, loopSel, loopNote, pick, step },
+    edit: e && { from: e.from, name: e.name, type: e.type, pts: e.pts, stats: e.stats, undo: e.undo, ...(e.rate || e.said ? {} : { a: e.a, b: e.b, via: e.via, cand: e.cand, tried: e.tried, ban: e.ban, start: e.start, turned: e.turned, seq: e.seq, draft: e.draft }) } }));
 }
 export const fresh = r => !!r && Date.now() - r.at < RESUME_MS;

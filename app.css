@@ -378,3 +378,29 @@ body.live #panel .row.live-links { flex-wrap: wrap; gap: 0 12px; }
   body.picking #mapask, body.detail #mapask, body.editing #mapask { display: none; }
 }
 @media (prefers-color-scheme: dark) { .pill { box-shadow: 0 0 0 1px var(--edge); } .chip::before { box-shadow: 0 0 0 1px var(--white); } .favchip::before { box-shadow: none; } }
+
+/* Idées : trois choix d'abord ; étapes numérotées d'une demande ; chiffres d'un tracé en cours de création */
+#panel > h1 + .box { margin-top: 12px; }
+.choices { display: grid; gap: 14px; margin-top: 14px; }
+.choice { display: flex; align-items: center; gap: 14px; width: 100%; padding: 18px 14px; text-align: left; background: var(--surface); border: 1px solid var(--edge); border-radius: 10px; }
+.choice svg { flex: none; fill: none; stroke: var(--accent); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.choice > span { flex: 1; display: grid; gap: 3px; }
+.choice b { font-size: 18px; line-height: 1.25; }
+.choice span span { font-size: 14px; color: var(--muted); }
+.choice i { font: 400 24px/1 var(--font); color: var(--accent); }
+.stage { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; font-size: 17px; text-transform: none; letter-spacing: 0; color: var(--ink); }
+.stage i { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--ink); color: var(--bg); font: 700 15px/1 var(--font); }
+.wishes summary { cursor: pointer; min-height: var(--tap); list-style: none; }
+.wishes summary::-webkit-details-marker { display: none; }
+.wishes summary .stage { margin-bottom: 4px; }
+.wishes summary .stage::after { content: "›"; margin-left: auto; font: 400 24px/1 var(--font); color: var(--accent); transform: rotate(90deg); }
+.wishes[open] summary { margin-bottom: 12px; }
+.wishes[open] summary .stage::after { transform: rotate(-90deg); }
+.chip.plain::before { content: none; }
+.bignums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 8px; padding: 8px 0; text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.bignums b { display: block; font: 700 24px/1.1 var(--num); font-variant-numeric: tabular-nums; }
+.bignums span { font-size: 13px; color: var(--muted); }
+.row.two { margin-bottom: 8px; }
+.row.two .btn { flex: 1 1 0; justify-content: center; padding-inline: 8px; }
+/* « Départ », « Début » et « Fin » : une étiquette centrée sur son point */
+.viapt.end { width: max-content !important; height: 28px !important; margin: 0 !important; padding: 0 9px; border-radius: 999px; background: var(--ink); color: var(--bg); translate: -50% -50%; }

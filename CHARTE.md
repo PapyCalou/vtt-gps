@@ -38,6 +38,7 @@
 | `.btn.danger` | supprimer, signaler un blocage ; demander confirmation si c'est définitif |
 | `.btn.block` | toute la largeur, pour ce qui se touche dehors |
 | `.chip`, `.quals`, `.seg3` | choisir ; l'état choisi porte `aria-pressed="true"` |
+| `.choice` | grand choix avec dessin, titre et phrase, quand une page mène à deux ou trois autres |
 | `.link` | action secondaire, sans cadre |
 | `.back` | « ‹ Retour » ou « ‹ Annuler », en haut à gauche |
 
