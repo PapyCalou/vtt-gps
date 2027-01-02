@@ -307,32 +307,45 @@ function segNear(n) {
 
 /* join : km où le chemin nouveau rejoint le parcours ; joined : c'est fait, le Garmin peut reprendre.
    S.live = { stage, name, type, pts, stats, c, km, pos, acc, d, off, center, sound, lock, gps, at, block }
-   stage : 'find' (recherche du parcours suivi), 'block' (choix du retour) ou 'go' (guidage) ; c : distances cumulées du tracé ; km : avancée, null tant qu'elle est inconnue ;
+   stage : 'find' (recherche du parcours suivi), 'pick' (point posé sur la carte), 'block' (choix du chemin) ou 'go' (guidage) ; c : distances cumulées du tracé ; km : avancée, null tant qu'elle est inconnue ;
+   free : rien n'est bloqué, on veut seulement aller ailleurs ; home : départ du parcours suivi ; dest : point choisi { p, road, state, msg } ; rest : guidage arrêté pour la batterie.
    d : écart au tracé en mètres ; off : état « hors du tracé » ; center : la carte suit la position ; lock : verrou qui garde l'écran allumé.
    block = { bad, opts, pick, busy, msg, keep, why, turns, n, back } : passage barré devant soi, retours proposés, et passages possibles sur un tracé qui revient au même endroit. */
 let liveWatch = null, liveTimer = null, liveLine = null;
 const liveRoute = (L1, t) => Object.assign(L1, { name: t.name, type: t.type, pts: t.pts, stats: t.stats, c: cumKm(t.pts), km: null, d: null, off: { off: false, n: 0 } });
 const liveEnd = l => l.c[l.c.length - 1];
 
-// plan : parcours à suivre ; sans lui, on cherche celui sur lequel on se trouve, pour signaler un chemin bloqué.
-function liveStart(plan, saved) {
-  const l = S.live = { stage: plan ? 'go' : 'find', center: true, sound: true, pos: null, gps: 'Recherche de votre position…', bad: false, at: 0 };
+// plan : parcours à suivre ; sans lui, on cherche celui sur lequel on se trouve, pour un chemin bloqué ou (free) pour aller ailleurs.
+function liveStart(plan, saved, free = false) {
+  const l = S.live = { stage: plan ? 'go' : 'find', free, center: true, sound: true, pos: null, gps: 'Recherche de votre position…', bad: false, at: 0, home: saved ? saved.home : plan?.pts[0], dest: saved?.dest || null };
   if (plan) liveRoute(l, plan);
   if (saved) Object.assign(l, { km: saved.km, join: saved.join ?? null, joined: !!saved.joined }); else if (plan) say('Guidage lancé.');        // l'iPhone n'autorise la voix qu'après un toucher
-  S.sel = null; S.segEdit = null; render(true); liveGps(); liveAwake(); if (plan) liveKeep();
-  clearInterval(liveTimer); liveTimer = setInterval(() => { if (S.live?.pos && Date.now() - S.live.at > 30000) { S.live.gps = 'Position perdue. Le guidage reprendra dès que le GPS revient.'; liveShow(); } }, 10000);
+  S.sel = null; S.segEdit = null; render(true); liveWake(); if (plan) liveKeep();
+  clearInterval(liveTimer); liveTimer = setInterval(() => { const q = S.live; if (q?.pos && !q.rest && !document.hidden && Date.now() - q.at > 30000) { q.gps = 'Position perdue. Le guidage reprendra dès que le GPS revient.'; liveShow(); } }, 10000);
+}
+const liveWake = () => { liveGps(); liveAwake(); };
+/* Batterie : le GPS et l'écran ne servent que pendant le détour. En mode économe (par défaut), l'iPhone se met en veille comme d'habitude et l'application
+   redemande la position dès qu'on le rallume ; une page web ne reçoit plus rien écran éteint, donc ni suivi ni voix pendant ce temps. */
+function liveSleep() {
+  if (liveWatch != null) navigator.geolocation.clearWatch(liveWatch); liveWatch = null;
+  const k = S.live?.lock; if (k) { S.live.lock = null; k.release().catch(() => {}); }
+}
+function liveRest(text) {
+  const l = S.live; l.rest = true; liveSleep(); say(text); db.setKV('live', null).catch(() => {});
 }
 function liveCenter() { const l = S.live; l.center = true; if (l.pos) map.setView(l.pos, Math.max(map.getZoom(), 16)); }
 function liveStop() {
   const l = S.live; S.live = null; clearInterval(liveTimer);
   if (liveWatch != null) navigator.geolocation.clearWatch(liveWatch); liveWatch = null;
-  l?.lock?.release?.().catch(() => {}); globalThis.speechSynthesis?.cancel();
+  l?.lock?.release().catch(() => {}); globalThis.speechSynthesis?.cancel();
   db.setKV('live', null).catch(() => {}); render(true);
 }
 // Gardé sur l'appareil : si l'iPhone ferme l'application en poche, le guidage reprend à la réouverture.
-const liveKeep = () => { const l = S.live; if (l?.pts && l.stage !== 'find') db.setKV('live', { name: l.name, type: l.type, pts: l.pts, stats: l.stats, km: l.km, join: l.join, joined: l.joined, at: Date.now() }).catch(() => {}); };
+const liveKeep = () => { const l = S.live; if (l?.pts && l.stage === 'go' && !l.rest) db.setKV('live', { name: l.name, type: l.type, pts: l.pts, stats: l.stats, km: l.km, join: l.join, joined: l.joined, home: l.home, dest: l.dest, at: Date.now() }).catch(() => {}); };
 async function liveAwake() {
-  const l = S.live; if (!l || document.hidden) return;
+  const l = S.live; if (!l || l.rest || document.hidden) return;
+  if (!S.settings.liveOn) { l.dim = false; const k = l.lock; l.lock = null; k?.release().catch(() => {}); return; }
+  if (l.lock && !l.lock.released) return;
   try { const k = await navigator.wakeLock.request('screen'); if (S.live !== l) return k.release(); l.lock = k; l.dim = false; } catch (_) { l.dim = true; }
   if (S.live === l && l.stage === 'go') liveShow();
 }
@@ -349,34 +362,38 @@ function liveGps() {
     if (S.live !== l) return;
     l.pos = S.pos = [g.coords.latitude, g.coords.longitude]; l.acc = Math.round(g.coords.accuracy); l.at = Date.now(); l.bad = false; l.gps = ''; showPos();
     if (l.stage === 'find') { if (l.acc <= 60) liveFind(); else { l.gps = `Position encore imprécise (à ${l.acc} m près)…`; render(); } }
-    else if (l.stage === 'go') liveMove();
+    else if (l.stage === 'go') liveMove(); else if (l.stage === 'pick' && l.needFit) { l.needFit = false; render(true); }
   }, e => { if (S.live === l && (e.code === 1 || !l.pos)) fail(e.code === 1 ? 'Localisation refusée. Autorisez-la pour ce site dans les réglages de l\'iPhone.' : 'Position introuvable pour l\'instant. Restez à découvert.'); },
   { enableHighAccuracy: true, timeout: 60000, maximumAge: 2000 });
 }
 function liveFind() {
   const l = S.live, hits = plansAt(plans(), l.pos);
+  // Hors de tout parcours connu, on peut encore aller à un point choisi.
+  if (!hits.length && l.free) { const p = [...l.pos, 0]; l.home = null; liveRoute(l, { name: 'Point choisi', type: 'vtt', pts: [p, p], stats: { km: 0, dplus: null } }); l.km = 0; l.d = 0; l.alone = true; return livePick(); }
   if (!hits.length) { l.bad = true; l.gps = 'Aucun de vos parcours ne passe à moins de 1,5 km d\'ici. Le parcours suivi sur le Garmin doit être gardé dans « Parcours ».'; return render(); }
   l.near = hits.map(h => h.t); return liveOn(0);
 }
 // Parcours reconnu d'après la position ; un autre qui passe au même endroit peut être choisi.
 function liveOn(n) {
-  const l = S.live; l.nth = n; liveRoute(l, l.near[n]);
+  const l = S.live; l.nth = n; liveRoute(l, l.near[n]); l.home = l.pts[0];
   // Le parcours peut passer deux fois ici : on part du premier passage, et on laisse choisir l'autre.
   const turns = passes(l.pts, l.c, l.pos).filter((x, i, a) => !i || x.km - a[i - 1].km > 0.3);
   l.km = turns[0].km; l.d = turns[0].d; return liveBlock(turns, true);
 }
 
 function liveMove() {
-  const l = S.live, x = locateOn(l.pts, l.c, l.pos, l.km), was = l.off.off;
+  const l = S.live; if (l.rest) return;
+  const x = locateOn(l.pts, l.c, l.pos, l.km), was = l.off.off;
   l.d = x.d; if (l.km != null) l.off = offState(l.off, x.d, l.acc);          // pas d'alerte avant d'avoir rejoint le tracé une première fois
   if (!l.off.off && x.d <= 60) l.km = x.km;
   if (l.off.off && (!was || Date.now() - l.told > 60000)) { l.told = Date.now(); say('Attention, vous êtes hors du tracé.'); }
   if (was && !l.off.off) say('Vous êtes de nouveau sur le tracé.');
-  if (l.join != null && !l.joined && !l.off.off && x.d <= OFF && l.km > l.join + 0.03) { l.joined = true; l.joinedAt = Date.now(); say('Vous avez rejoint le parcours. Le Garmin peut reprendre.'); }
-  if (l.km != null && liveEnd(l) > 0.2 && liveEnd(l) - l.km < 0.04 && !l.done) { l.done = true; say('Vous êtes arrivé.'); }
+  if (l.join != null && !l.joined && !l.off.off && x.d <= OFF && l.km > l.join + 0.03) { l.joined = true; l.joinedAt = Date.now(); liveRest('Vous avez rejoint le parcours. Le Garmin peut reprendre.'); }
+  if (l.km != null && liveEnd(l) > 0.2 && liveEnd(l) - l.km < 0.04 && !l.done) { l.done = true; liveRest('Vous êtes arrivé.'); }
   if (l.center) map.setView(l.pos, Math.max(map.getZoom(), 15), { animate: false });
   if (liveLine) { liveLine.remove(); liveLine = null; }
   if (l.off.off) { const p = pointAt(l.pts, l.c, x.km); l.side = sideWord(bearing(l.pos, p)); liveLine = L.polyline([l.pos, [p[0], p[1]]], { color: '#c8102e', weight: 4, dashArray: '4 8', interactive: false }).addTo(map); }
+  if (l.rest) return render();
   if (Date.now() - (l.kept || 0) > 5000) { l.kept = Date.now(); liveKeep(); }
   liveShow();
 }
@@ -386,7 +403,7 @@ function liveShow() {
 }
 function liveNow() {
   const l = S.live, left = l.km == null ? liveEnd(l) : liveEnd(l) - l.km, up = l.stats.dplus == null ? null : climb(slice(l.pts, l.c, l.km ?? 0, liveEnd(l)));
-  const [cls, text] = l.gps ? ['wait', esc(l.gps)] : l.done ? ['ok', 'Vous êtes arrivé.'] : l.off.off ? ['off', `Hors du tracé. Il est à ${fr(l.d)} m, vers ${l.side}.`] : l.d > 60 ? ['wait', `Le tracé est à ${l.d < 1000 ? `${fr(l.d)} m` : `${fr(l.d / 1000, 1)} km`}.`] : ['ok', l.joined ? 'Parcours rejoint : le Garmin peut reprendre.' : 'Vous êtes sur le tracé.'];
+  const [cls, text] = l.gps ? ['wait', esc(l.gps)] : l.done ? ['ok', 'Vous êtes arrivé.'] : l.off.off ? ['off', `Hors du tracé. Il est à ${fr(l.d)} m, vers ${l.side}.`] : l.d > 60 ? ['wait', `Le tracé est à ${l.d < 1000 ? `${fr(l.d)} m` : `${fr(l.d / 1000, 1)} km`}.`] : ['ok', 'Vous êtes sur le tracé.'];
   return `<p class="live-state ${cls}">${text}</p>
   <p class="live-nums">${l.join != null && !l.joined ? `<span><b>${fr(Math.max(0, l.join - (l.km ?? 0)), 1)}</b> km avant le parcours</span>` : ''}<span><b>${fr(Math.max(0, left), 1)}</b> km restants</span>${up == null ? '' : `<span><b>${fr(up)}</b> m à monter</span>`}</p>
   ${l.dim ? '<p class="small muted">L\'écran ne peut pas être gardé allumé ici. Dans Réglages de l\'iPhone, Luminosité et affichage, mettez « Verrouillage auto » sur « Jamais ».</p>' : ''}`;
@@ -398,13 +415,14 @@ function liveNow() {
 function liveBlock(turns = null, cold = false) {
   const l = S.live; if (!l.pos || l.km == null && l.d == null) return toast('Position pas encore trouvée, un instant…');
   const x = turns ? turns[0] : locateOn(l.pts, l.c, l.pos, l.km);
-  l.stage = 'block'; l.block = { turns: turns || [x], n: 0, cold, goal: 'join', keep: true, why: 'prive' };
+  l.stage = 'block'; l.block = { free: l.free, turns: turns || [x], n: 0, cold, goal: l.goal || (l.free ? 'home' : 'join'), keep: true, why: 'prive' };
   return liveRoutes();
 }
 async function liveRoutes() {
-  const l = S.live, b = l.block, x = b.turns[b.n], from = [...l.pos], end = liveEnd(l), home = l.pts[l.pts.length - 1], far = x.d > ON_PLAN, len = b.wide ? WIDE : LEN;
-  const after = Math.min(end, x.km + len + 0.15), canJoin = end - after > 0.3; if (!canJoin) b.goal = 'home'; const join = b.goal === 'join';
-  Object.assign(b, { bad: far ? around(l.pts, l.c, x.km, len) : ahead(l.pts, l.c, x.km, len), ban: far ? [] : ahead(l.pts, l.c, x.km), opts: [], pick: null, busy: true, msg: '', far, canJoin, after }); const run = b.run = (b.run || 0) + 1;
+  const l = S.live, b = l.block; if (b.goal === 'point' && !l.dest) return livePick();
+  const x = b.turns[b.n], from = [...l.pos], end = liveEnd(l), target = b.goal === 'point' ? l.dest.p : l.home || l.pts[l.pts.length - 1], far = x.d > ON_PLAN, len = b.wide ? WIDE : LEN;
+  const after = Math.min(end, b.free ? x.km : x.km + len + 0.15), canJoin = !l.alone && end - after > 0.3 && !(b.free && x.d <= OFF); if (!canJoin && b.goal === 'join') b.goal = 'home'; const join = b.goal === 'join';
+  Object.assign(b, { bad: b.free ? [] : far ? around(l.pts, l.c, x.km, len) : ahead(l.pts, l.c, x.km, len), ban: b.free || far ? [] : ahead(l.pts, l.c, x.km), opts: [], pick: null, busy: true, msg: '', far, canJoin, after }); const run = b.run = (b.run || 0) + 1;
   const mine = () => S.live === l && l.block === b && b.run === run;
   render(true); await new Promise(ok => setTimeout(ok, 60));
   // On est peut-être déjà sur un segment interdit, comme l'accès à une propriété : il faut pouvoir en sortir.
@@ -413,7 +431,7 @@ async function liveRoutes() {
   const done = x.km > 0.05 && !far ? [{ pts: slice(l.pts, l.c, 0, x.km) }] : [], both = s => markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid', known = rides().filter(t => hav(t.pts[0], from) < 30000);
   const clean = way => way?.length > 1 && !measure(way, [...wall, ...bans]).bad.size;
   const plain = way => analyse(way.map(p => ({ lat: p[0], lon: p[1], ele: p[2] ?? null, t: null })));
-  // way : chemin nouveau ; at : km du parcours où il le reprend, ou null pour aller à l'arrivée.
+  // way : chemin nouveau ; at : km du parcours où il le reprend, ou null pour aller au départ ou au point choisi.
   const add = (k, label, way, at) => {
     if (!clean(way)) return false;
     const n = plain(way), cells = riddenCells([...known, ...done], n.pts), steps = resample(n.pts, 20), all = steps.reduce((v, r) => v + r[4], 0);
@@ -438,7 +456,7 @@ async function liveRoutes() {
     const net = like.length + done.length ? buildNetwork([...like, ...done], [...bans, ...wall]) : null, s = net && nearest(net, from);
     if (net && s.dist < 150) {
       const all = pathsFrom(net, s.node), full = (way, p) => way && [[from[0], from[1], way[0][2]], ...way, [p[0], p[1], way[way.length - 1][2]]];
-      if (!join) { const e = nearest(net, home); if (e.dist < 150) add('own', OWN, full(all.to(e.node), home), null); }
+      if (!join) { const e = nearest(net, target); if (e.dist < (b.goal === 'point' ? 60 : 150)) add('own', OWN, full(all.to(e.node), target), null); }
       else {
         const spots = joinSpots(l.pts, l.c, after, 0.1).map(q => ({ ...q, ...nearest(net, q.p) })).filter(q => q.dist < 25).map(q => ({ ...q, cost: joinCost(all.km(q.node), q.km - after) })).filter(q => isFinite(q.cost)).sort((p, q) => p.cost - q.cost);
         for (const q of spots.slice(0, 8)) if (add('own', OWN, full(all.to(q.node), q.p), q.km)) break;
@@ -448,7 +466,7 @@ async function liveRoutes() {
   if (!mine()) return; if (b.opts.length) render(true);
   let net = true;
   try {
-    const avoid = bans.filter(both).filter(s => s.pts.some(p => hav(p, from) < 10000 || hav(p, home) < 10000)), stop = Date.now() + 45000;
+    const avoid = bans.filter(both).filter(s => s.pts.some(p => hav(p, from) < 10000 || hav(p, target) < 10000)), stop = Date.now() + 45000;
     const ask = async to => {
       if (!navigator.onLine) throw new Error('hors ligne');
       const go = async () => {
@@ -457,7 +475,7 @@ async function liveRoutes() {
       };
       return Promise.race([go(), new Promise((_, no) => setTimeout(() => no(new Error('trop long')), Math.max(1000, stop - Date.now())))]);
     };
-    if (!join) { const way = await ask(home); if (!mine()) return; add('map', MAP, way, null); }
+    if (!join) { const way = await ask(target); if (!mine()) return; add('map', MAP, way, null); }
     else {
       // Quelques points de reprise, de plus en plus loin, tant qu'ils peuvent encore faire mieux à vol d'oiseau.
       let best = null, err = null;
@@ -476,11 +494,34 @@ async function liveRoutes() {
   } catch (err) { console.warn('Calcul par la carte impossible', err); net = !!err.status; }
   if (!mine()) return;
   b.busy = false;
-  const what = join ? 'chemin pour rejoindre le parcours' : 'retour';
+  const what = join ? 'chemin pour rejoindre le parcours' : 'chemin';
   if (!b.opts.length) b.msg = net ? `Aucun ${what} trouvé d'ici. Revenez sur vos pas jusqu'au dernier croisement, puis réessayez.` : `Pas de réseau, et aucun de vos anciens chemins ne convient. Revenez sur vos pas, puis réessayez.`;
   else if (!net) b.msg = navigator.onLine ? 'Le service de calcul n\'a pas répondu : seuls vos chemins déjà roulés sont proposés.' : 'Sans réseau, seuls vos chemins déjà roulés sont proposés.';
   else if (!b.opts.some(o => o.k === 'map')) b.msg = `Aucun autre ${what} trouvé par les chemins de la carte.`;
   render(true);
+}
+/* Point choisi sur la carte, sur le parcours ou ailleurs. Pour une voiture, il est déplacé sur la route ouverte aux voitures la plus proche, lue par Valhalla. */
+function livePick() { const l = S.live; l.stage = 'pick'; l.was = l.dest && { ...l.dest }; l.car ??= true; l.needFit = !l.pos; render(true); }
+async function liveDest(p) {
+  const l = S.live, d = l.dest = { at: p, p, road: '', state: l.car ? 'wait' : 'ok', msg: '' }; render();
+  if (!l.car) return;
+  try {
+    if (!navigator.onLine) throw new Error('hors ligne');
+    const late = new Promise((_, no) => setTimeout(() => no(new Error('trop long')), 15000));
+    const look = () => valhalla('/locate', { costing: 'auto', verbose: true, locations: [{ lat: p[0], lon: p[1], minimum_reachability: 50, search_filter: { min_road_class: 'residential', exclude_ferry: true } }] });
+    const [j] = await Promise.race([look().catch(() => new Promise(ok => setTimeout(ok, 1500)).then(look)), late]);      // service public parfois surchargé : un second essai suffit en général
+    const e = (j.edges || []).filter(q => q.correlated_lat != null).sort((a, b) => a.distance - b.distance)[0];
+    if (S.live !== l || l.dest !== d) return;
+    if (!e) { d.state = 'ok'; d.msg = 'Aucune route pour une voiture près de ce point. Touchez un autre endroit.'; d.none = true; return render(); }
+    Object.assign(d, { p: [e.correlated_lat, e.correlated_lon], state: 'ok', road: (e.edge_info?.names || []).join(', ') });
+    const m = hav(p, d.p); d.msg = `Rendez-vous sur ${d.road || 'une route sans nom'}${m > 30 ? `, à ${m < 1000 ? `${fr(m)} m` : `${fr(m / 1000, 1)} km`} du point touché` : ''}.`;
+  } catch (_) { if (S.live !== l || l.dest !== d) return; d.state = 'ok'; d.msg = `Accès en voiture non vérifié : ${navigator.onLine ? 'le service des routes n\'a pas répondu' : 'pas de réseau'}. Visez une route de la carte.`; }
+  render();
+}
+async function liveSend() {
+  const { p, road } = S.live.dest, at = `${p[0].toFixed(5)},${p[1].toFixed(5)}`, text = `Rendez-vous ici${road ? `, sur ${road}` : ''} : https://www.google.com/maps/search/?api=1&query=${at} (GPS ${at.replace(',', ', ')})`;
+  if (navigator.share) { try { return await navigator.share({ text }); } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(text); toast('Rendez-vous copié. Collez-le dans un message.'); } catch (_) { toast(`Rendez-vous : ${at}`); }
 }
 async function liveTake() {
   const l = S.live, b = l.block, o = b.opts.find(q => q.k === b.pick); if (!o) return;
@@ -489,28 +530,39 @@ async function liveTake() {
     S.segs.push({ id: uid(), name: `Chemin bloqué le ${new Date(now).toLocaleDateString('fr-FR')}`, ...dir, mark: 'avoid', why: b.why, level: null, tags: [], way: '', type: l.type, trackId: null, pts: b.ban, km: +pathKm(b.ban).toFixed(2), dplus: 0, createdAt: now, updatedAt: now });
     try { await saveSegs(); } catch (_) { toast('L\'interdiction n\'a pas pu être enregistrée sur cet appareil.'); }
   }
-  const base = l.name.replace(/^(Retour|Suite), /, '');
-  liveRoute(l, { ...o, name: `${o.at == null ? 'Retour' : 'Suite'}, ${base}` }); Object.assign(l, { stage: 'go', block: null, center: true, done: false, km: 0, d: 0, join: o.at == null ? null : pathKm(o.way), joined: false });
-  say(o.at == null ? 'Nouveau tracé. Suivez la ligne.' : 'Suivez la ligne pour rejoindre le parcours.'); liveKeep(); render(true);
+  const base = l.name.replace(/^(Retour|Suite|Rendez-vous), /, ''), kind = o.at != null ? 'Suite' : b.goal === 'point' ? 'Rendez-vous' : 'Retour'; if (b.goal !== 'point') l.dest = null;
+  liveRoute(l, { ...o, name: l.alone ? kind : `${kind}, ${base}` }); Object.assign(l, { stage: 'go', block: null, free: false, goal: null, near: null, center: true, done: false, rest: false, km: 0, d: 0, join: o.at == null ? null : pathKm(o.way), joined: false });
+  say(o.at == null ? 'Nouveau tracé. Suivez la ligne.' : 'Suivez la ligne pour rejoindre le parcours.'); liveWake(); liveKeep(); render(true);
 }
 
 function viewLive() {
-  const l = S.live, b = l.block;
-  if (l.stage === 'find') return `<h1>Chemin bloqué</h1><p role="status"${l.bad ? ' class="edit-msg"' : ''}>${l.gps}</p><div class="row"><button class="btn" data-act="livestop">Fermer</button></div>`;
+  const l = S.live, b = l.block, d = l.dest;
+  if (l.stage === 'pick') return `<h1>Aller à un point</h1>
+  <p role="status">${!d ? 'Touchez la carte à l\'endroit voulu, sur le parcours ou ailleurs.' : d.state === 'wait' ? 'Recherche de la route la plus proche…' : d.msg || 'Point placé. Touchez ailleurs pour le déplacer.'}</p>
+  <label class="check"><input type="checkbox" id="live-car"${l.car ? ' checked' : ''}> Une voiture vient me chercher</label>
+  <div class="row live-main"><button class="btn" data-act="livepickback">Annuler</button><button class="btn primary" data-act="livepickok"${d && d.state === 'ok' && !d.none ? '' : ' disabled'}>Y aller</button></div>`;
+  if (l.stage === 'go' && l.rest) return `<p class="live-state ok">${l.done ? 'Vous êtes arrivé.' : 'Parcours rejoint : le Garmin peut reprendre.'}</p>
+  <p class="small muted">Guidage arrêté : il n'utilise plus ni le GPS ni l'écran.</p>
+  <div class="row live-main"><button class="btn primary" data-act="livestop">Terminer</button>${l.done ? '' : '<button class="btn" data-act="livemore">Continuer ici</button>'}</div>
+  ${d ? '<div class="row"><button class="link" data-act="livesend">Envoyer le rendez-vous</button></div>' : ''}`;
+  if (l.stage === 'find') return `<h1>${l.free ? 'Aller ailleurs' : 'Chemin bloqué'}</h1><p role="status"${l.bad ? ' class="edit-msg"' : ''}>${l.gps}</p><div class="row"><button class="btn" data-act="livestop">Fermer</button></div>`;
   if (l.stage === 'go') return `<div id="live-now" role="status">${liveNow()}</div>
   <div class="row live-main"><button class="btn danger" data-act="liveblock">Chemin bloqué</button><button class="btn" data-act="livestop">Arrêter</button></div>
-  <div class="row"><button class="link" data-act="livesound" aria-pressed="${l.sound}">Voix : ${l.sound ? 'oui' : 'non'}</button><button class="link" data-act="liveshare">Envoyer au Garmin</button></div>`;
-  const join = b.goal === 'join', first = b.far ? `Vous en êtes à ${fr(b.turns[b.n].d)} m. En rouge, sa partie la plus proche, évitée par prudence.` : b.bad.length ? 'En rouge, la suite du chemin est barrée.' : 'Rien à barrer devant vous.';
+  <div class="row live-links">${d ? '<button class="link" data-act="livesend">Envoyer le rendez-vous</button>' : ''}<button class="link" data-act="liveelse">Aller ailleurs</button><button class="link" data-act="liveon" aria-pressed="${!!S.settings.liveOn}">Écran toujours allumé : ${S.settings.liveOn ? 'oui' : 'non'}</button><button class="link" data-act="livesound" aria-pressed="${l.sound}">Voix : ${l.sound ? 'oui' : 'non'}</button><button class="link" data-act="liveshare">Envoyer au Garmin</button></div>
+  ${S.settings.liveOn ? '' : '<p class="small muted">Mode économe : l\'iPhone peut se mettre en veille. Rallumez-le aux croisements, votre position est alors remise à jour. Écran éteint, ni suivi ni voix.</p>'}`;
+  const join = b.goal === 'join', point = b.goal === 'point', first = b.free ? (b.far ? `Vous en êtes à ${fr(b.turns[b.n].d)} m.` : '') : b.far ? `Vous en êtes à ${fr(b.turns[b.n].d)} m. En rouge, sa partie la plus proche, évitée par prudence.` : b.bad.length ? 'En rouge, la suite du chemin est barrée.' : 'Rien à barrer devant vous.';
   const sub = o => `${join ? `Parcours repris au km ${fr(o.at, 1)}, dans ${fr(o.link.km, 1)} km` : `${fr(o.stats.km, 1)} km`}${o.link.dplus == null ? '' : ` · ${fr(o.link.dplus)} m D+`} · ${Math.round(o.known * 100)} % déjà roulé`, cur = b.opts.find(o => o.k === b.pick), other = l.near?.length > 1 && l.near[(l.nth + 1) % l.near.length];
-  return `<h1>${join ? 'Rejoindre le parcours' : 'Rentrer à l\'arrivée'}</h1>
-  <p class="small muted">${b.cold ? `Parcours « ${esc(l.name)} », km ${fr(b.turns[b.n].km, 1)}. ` : ''}${first}</p>
+  return `<h1>Où aller ?</h1>
+  <div class="seg3 live-goal" role="group" aria-label="Destination">${[['join', 'Le parcours', !b.canJoin], ['home', 'Le départ', !l.home], ['point', 'Un point']].map(([k, label, off]) => `<button data-act="livegoal" data-v="${k}" aria-pressed="${b.goal === k}"${off ? ' disabled' : ''}>${label}</button>`).join('')}</div>
+  ${point ? `<p class="small">${d.msg || 'Point choisi sur la carte.'} <button class="link" data-act="livemove">Déplacer</button> <button class="link" data-act="livesend">Envoyer le rendez-vous</button></p>` : ''}
+  <p class="small muted">${b.cold && !l.alone ? `Parcours « ${esc(l.name)} », km ${fr(b.turns[b.n].km, 1)}. ` : ''}${first}</p>
   ${b.turns.length > 1 ? `<p><button class="link" data-act="liveturn">Ce n'est pas ce passage : je suis au km ${fr(b.turns[(b.n + 1) % b.turns.length].km, 1)}</button></p>` : ''}
   ${b.cold && other ? `<p><button class="link" data-act="liveother">Je suivais un autre parcours : « ${esc(other.name)} »</button></p>` : ''}
   <div class="live-opts" role="group" aria-label="Chemins proposés">${b.opts.map(o => `<button data-act="livepick" data-k="${o.k}" aria-pressed="${o.k === b.pick}"><b>${o.label}</b><span>${sub(o)}</span></button>`).join('')}</div>
   ${b.busy ? `<p role="status">${b.opts.length ? 'Recherche d\'un chemin plus direct…' : 'Calcul du chemin…'}</p>` : ''}
   ${b.msg ? `<p class="small${b.opts.length ? ' muted' : ' edit-msg'}" role="status">${b.msg}</p>` : ''}
   ${cur?.warn ? `<p class="small edit-msg">${esc(cur.warn)}</p>` : ''}
-  ${!b.busy ? `<div class="row">${b.canJoin ? `<button class="link" data-act="livegoal">${join ? 'Rentrer plutôt à l\'arrivée' : 'Rejoindre plutôt le parcours'}</button>` : ''}${b.bad.length && !b.wide ? '<button class="link" data-act="livewide">M\'éloigner davantage</button>' : ''}${b.opts.length && !b.opts.some(o => o.k === 'map') ? '<button class="link" data-act="liveretry">Réessayer</button>' : ''}</div>` : ''}
+  ${!b.busy ? `<div class="row">${b.bad.length && !b.wide ? '<button class="link" data-act="livewide">M\'éloigner davantage</button>' : ''}${b.opts.length && !b.opts.some(o => o.k === 'map') ? '<button class="link" data-act="liveretry">Réessayer</button>' : ''}</div>` : ''}
   ${b.ban.length ? `<label class="check"><input type="checkbox" id="live-keep"${b.keep ? ' checked' : ''}> Ne plus jamais proposer ce chemin</label>
   ${b.keep ? `<div class="quals">${REASONS.map(([k, label]) => `<button data-act="livewhy" data-v="${k}" aria-pressed="${b.why === k}">${label}</button>`).join('')}</div>` : ''}` : ''}
   <div class="row live-main"><button class="btn" data-act="liveback">Annuler</button>${b.opts.length ? '<button class="btn primary" data-act="livetake">Suivre ce chemin</button>' : b.busy ? '' : '<button class="btn primary" data-act="liveretry">Réessayer</button>'}</div>`;
@@ -519,6 +571,12 @@ function drawLive(fit) {
   const l = S.live, line = (pts, o) => trackLayer.addLayer(L.polyline(pts.map(p => [p[0], p[1]]), { interactive: false, ...o }));
   if (liveLine && l.stage !== 'go') { liveLine.remove(); liveLine = null; }
   if (l.stage === 'find') { if (l.pos) map.setView(l.pos, 15); return; }
+  if (l.stage === 'pick') {
+    if (!l.alone) { drawDfci(l); line(l.pts, { color: '#fff', weight: 9 }); line(l.pts, { color: TYPES[l.type].color, weight: 5 }); }
+    if (l.dest) trackLayer.addLayer(L.circleMarker(l.dest.p, { radius: 11, color: '#fff', weight: 3, fillColor: LOOP_COLORS[0], fillOpacity: 1, interactive: false }).bindTooltip('Rendez-vous', { permanent: true, direction: 'top', offset: [0, -10], className: 'endtip' }));
+    if (fit && l.pos) { const q = L.latLng(l.pos[0], l.pos[1]).toBounds(4000); if (l.dest) q.extend(l.dest.p); map.fitBounds(q, { padding: [10, 10] }); }
+    return;
+  }
   if (l.stage === 'go') {
     drawDfci(l); drawSlopes(l, []); if (!slopesOf(l)) line(l.pts, { color: TYPES[l.type].color, weight: 6 });
     drawSigns(segsOf(l.type)); drawEnds(l); arrowPts = l.pts; drawArrows();
@@ -535,11 +593,11 @@ function drawLive(fit) {
     if (cur.at != null) { const p = pointAt(l.pts, l.c, cur.at); trackLayer.addLayer(L.circleMarker([p[0], p[1]], { radius: 8, color: '#fff', weight: 3, fillColor: LOOP_COLORS[0], fillOpacity: 1, interactive: false }).bindTooltip('Reprise', { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' })); }
   }
   if (b.bad.length) { line(b.bad, { color: '#fff', weight: 11 }); line(b.bad, { color: '#c8102e', weight: 7 }); }
-  const home = l.pts[l.pts.length - 1];
-  trackLayer.addLayer(L.circleMarker([home[0], home[1]], { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip('Arrivée', { permanent: true, direction: 'bottom', offset: [0, 8], className: 'endtip' }));
+  const goal = b.goal, home = goal === 'point' ? l.dest.p : goal === 'home' ? l.home : l.pts[l.pts.length - 1];
+  trackLayer.addLayer(L.circleMarker([home[0], home[1]], { radius: 8, color: '#fff', weight: 3, fillColor: '#14231f', fillOpacity: 1, interactive: false }).bindTooltip(goal === 'point' ? 'Rendez-vous' : goal === 'home' ? 'Départ' : 'Arrivée', { permanent: true, direction: 'bottom', offset: [0, 8], className: 'endtip' }));
   if (fit) map.fitBounds(L.latLngBounds([l.pos, ...(b.opts.length ? b.opts.flatMap(o => o.way) : b.bad)].map(p => [p[0], p[1]])), { padding: [30, 30], maxZoom: 16 });
 }
-document.addEventListener('visibilitychange', () => { if (!S.live) return; if (document.hidden) return liveKeep(); liveAwake(); liveGps(); });
+document.addEventListener('visibilitychange', () => { if (!S.live) return; if (S.live.rest) return; if (document.hidden) { liveKeep(); return liveSleep(); } liveWake(); });
 addEventListener('pagehide', () => { if (S.live) liveKeep(); });
 
 /* ---------- Montées, descentes et plat ---------- */
@@ -609,7 +667,7 @@ function initMap() {
   // Dans la rubrique Idées, un clic sur la carte place le point de départ de la boucle à créer.
   map.on('dragstart', () => { if (S.live) S.live.center = false; });
   map.on('click', e => {
-    if (S.live) return;
+    if (S.live) { if (S.live.stage === 'pick') liveDest([e.latlng.lat, e.latlng.lng]); return; }
     if (S.edit) return editTap([e.latlng.lat, e.latlng.lng]);
     if (S.picking) { S.picking.p = [e.latlng.lat, e.latlng.lng]; return render(); }
     if (S.drawing) return drawTap([e.latlng.lat, e.latlng.lng]);
@@ -1102,7 +1160,7 @@ function viewList() {
   const chip = (v, label, color) => `<button class="chip" data-act="ftype" data-v="${v}" aria-pressed="${f.type === v}" style="--tc:${color}">${label}</button>`;
   return `<div class="ph"><h1>Mes sorties</h1><span class="count">${list.length} sur ${rides().length}</span><button class="btn" data-act="segs">Segments</button>${S.ht.length ? '<button class="btn" data-act="ht">Home trainer</button>' : ''}<button class="btn primary" data-act="import">Importer</button></div>
   <button class="btn primary block only-mobile notebtn" data-act="note">Noter le sentier où je suis</button>
-  ${plans().length ? BLOCKED_BTN : ''}
+  ${plans().length ? BLOCKED_BTN : ELSE_BTN}
   ${notesHtml()}${askHtml()}
   <div class="chips">${chip('', 'Toutes', 'var(--muted)')}${Object.entries(TYPES).map(([k, T]) => chip(k, T.label, T.color)).join('')}<button class="chip favchip" data-act="ffav" aria-pressed="${f.fav}">★ Favoris</button><button class="chip" data-act="frate" aria-pressed="${f.diff === 'none'}" style="--tc:var(--accent)">Pas encore notées (${fr(rides().filter(toRate).length)})</button></div>
   <div class="filters">
@@ -1124,7 +1182,7 @@ function viewList() {
 }
 
 // Devant une barrière, l'application s'ouvre sur « Sorties » ou « Parcours » : le bouton est en tête des deux.
-const BLOCKED_BTN = '<button class="btn danger block only-mobile notebtn" data-act="blocked">Chemin bloqué devant moi</button>';
+const ELSE_BTN = '<button class="btn block only-mobile notebtn" data-act="elsewhere">Rentrer, ou aller à un point</button>', BLOCKED_BTN = '<button class="btn danger block only-mobile notebtn" data-act="blocked">Chemin bloqué devant moi</button>' + ELSE_BTN;
 function viewPlans() {
   const all = plans(), list = plansShown(), types = Object.keys(TYPES).filter(k => all.some(t => t.type === k));
   const chip = (v, label, color) => `<button class="chip" data-act="ptype" data-v="${v}" aria-pressed="${S.pType === v}" style="--tc:${color}">${label}</button>`;
@@ -1283,7 +1341,7 @@ function viewDetail(t) {
   ${shownSegs(t).length ? `<ul class="cards" style="margin-bottom:8px">${shownSegs(t).map(segRow).join('')}</ul>` : ''}
   <button class="btn" data-act="segnew">Marquer un segment</button>
   ${plan ? `<h2>Sur le terrain</h2>
-  <div class="box"><p class="muted small">Votre position sur le tracé, la distance restante et une alerte si vous vous en écartez. L'écran reste allumé : verrouillé, l'iPhone ne guide plus.</p>
+  <div class="box"><p class="muted small">Votre position sur le tracé, la distance restante et une alerte si vous vous en écartez, tant que l'écran est allumé.</p>
     <button class="btn primary" data-act="live">Suivre en direct</button></div>` : ''}
   <h2>Envoyer vers le GPS</h2>
   <div class="row"><button class="btn primary" data-act="share">Envoyer vers Garmin / partager</button><button class="btn" data-act="dl">Télécharger le .GPX</button></div>
@@ -2349,7 +2407,7 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.48 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
+  <p class="muted small">VTT-GPS version 3.49 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
 }
 
 function render(fit) {
@@ -2403,11 +2461,23 @@ const ACTIONS = {
   resetf: () => { S.f = { ...NO_FILTER, sort: S.f.sort }; render(true); },
   live: () => { const t = S.tracks.find(x => x.id === S.sel); liveStart(t); },
   blocked: () => liveStart(null),
+  elsewhere: () => liveStart(null, null, true),
   liveblock: () => liveBlock(),
   livestop: () => { if (S.live.stage === 'go' && !S.live.done && !confirm('Arrêter le guidage ?')) return; liveStop(); },
-  liveback: () => { const l = S.live; if (l.block.cold) return liveStop(); l.stage = 'go'; l.block = null; render(true); },
+  liveback: () => { const l = S.live; if (l.block.cold) return liveStop(); l.stage = 'go'; l.block = null; l.free = false; l.goal = null; render(true); },
   liveretry: () => liveRoutes(),
-  livegoal: () => { const b = S.live.block; b.goal = b.goal === 'join' ? 'home' : 'join'; b.touched = false; liveRoutes(); },
+livegoal: el => { const b = S.live.block, v = el.dataset.v; if (v === b.goal) return; b.goal = v; b.touched = false; liveRoutes(); },
+  livemove: () => livePick(),
+  livepickok: () => { const l = S.live; l.was = null; if (!l.block) { l.goal = 'point'; l.stage = 'block'; return liveBlock(null, true); } l.stage = 'block'; l.block.goal = 'point'; l.block.touched = false; liveRoutes(); },
+  livepickback: () => {
+    const l = S.live, b = l.block; l.dest = l.was || null; l.was = null;
+    if (!b) return l.alone ? liveStop() : (l.stage = 'go', render(true));
+    if (b.goal === 'point' && !l.dest) b.goal = b.canJoin ? 'join' : 'home'; l.stage = 'block'; liveRoutes();
+  },
+  livesend: () => liveSend(),
+  liveelse: () => { const l = S.live; if (!l.pos) return toast('Position pas encore trouvée, un instant…'); l.free = true; l.goal = null; liveBlock(); },
+  liveon: () => { S.settings.liveOn = !S.settings.liveOn; saveSettings(); liveAwake(); render(); },
+  livemore: () => { const l = S.live; l.rest = false; l.join = null; liveWake(); render(true); },
   liveother: () => liveOn((S.live.nth + 1) % S.live.near.length),
   livewide: () => { const b = S.live.block; b.wide = true; b.touched = false; liveRoutes(); },
   liveturn: () => { const b = S.live.block; b.n = (b.n + 1) % b.turns.length; liveRoutes(); },
@@ -2590,6 +2660,7 @@ document.addEventListener('click', e => {
     if (S.tab !== 'carte') { S.loopMap = S.tab === 'idees'; S.mapOf = S.tab; }
     S.tab = tab.dataset.tab; S.sel = null; S.editBike = null; S.segList = S.htOpen = S.bareOnce = false; map.closePopup(); return render(true);
   }
+  if (e.target.id === 'live-car') { const l = S.live; l.car = e.target.checked; return l.dest ? liveDest(l.dest.at || l.dest.p) : render(); }
   if (e.target.id === 'live-keep') { S.live.block.keep = e.target.checked; return render(); }
   const el = e.target.closest('[data-act]');
   if (el && ACTIONS[el.dataset.act]) ACTIONS[el.dataset.act](el);
