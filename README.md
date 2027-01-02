@@ -1,6 +1,6 @@
 # VTT-GPS
 
-Application web personnelle pour gérer des traces GPS de VTT, gravel, route, randonnée, trail et course à pied. Chacun choisit ses sports dans les réglages, avec son propre dépôt de données.
+Application web personnelle pour gérer des traces GPS de VTT, gravel, route, randonnée, marche, trail et course à pied. Chacun choisit ses sports dans les réglages, avec son propre dépôt de données.
 
 - Import de fichiers GPX (Garmin Connect, Strava, amis, sites spécialisés)
 - Carte de toutes les sorties, fiche détaillée avec profil altimétrique
@@ -10,7 +10,8 @@ Application web personnelle pour gérer des traces GPS de VTT, gravel, route, ra
 - « Noter ici » : avis donné sur place, dicté ou aux boutons, même sans réseau, puis placé sur la sortie ; notes dictées à Siri importées depuis un fichier texte
 - Boucles proposées selon le temps ou la distance, le point de départ (position actuelle ou point choisi sur la carte) et la direction voulue (nord, sud, est…), sans bateau et en évitant la mer, les grandes villes et les allers-retours inutiles
 - Trail et course à pied (js/run.js) : allure, vitesse ascensionnelle, zones cardiaques, type de séance proposé (VMA, fractionné, seuil, endurance fondamentale…), statistiques par période, et boucles selon la durée ou la distance et le dénivelé voulus ; la course accepte la ville et les pistes cyclables, le trail les évite
-- `js/fit.js` : capacités du moment en trail et course à pied (sortie habituelle, limites, reprise, historique vide) ; règle la demande, prévient et classe les parcours.
+- Randonnée (en colline, hors des villes) et marche (ville et pistes cyclables acceptées), reprises de Garmin quand elles sont choisies
+- `js/fit.js` : capacités du moment à pied (sortie habituelle, limites, reprise, historique vide) ; règle la demande, prévient et classe les parcours.
 - « Suivre en direct » : position sur un parcours, distance restante et alerte d'écart ; « Chemin bloqué » : le parcours suivi est reconnu d'après la position, la suite est barrée et un chemin est calculé pour rejoindre le parcours plus loin, rentrer au départ ou aller à un point choisi (rendez-vous accessible en voiture, à envoyer par message), même sans réseau par les chemins déjà roulés (js/live.js)
 - Mode d'emploi dans l'application (js/help.js) : avant, pendant et après la sortie, avec mise en route, toutes les possibilités et exemples ; `node outils/verifier-aide.mjs` vérifie que les boutons cités existent
 - Export GPX vers Garmin Connect (Edge, Epix ; sur iPhone en passant par Fichiers) ou partage vers OsmAnd

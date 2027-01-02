@@ -36,15 +36,17 @@ TYPES = {
     "gravel_cycling": "gravel", "cyclocross": "gravel", "bikepacking": "gravel",
     "trail_running": "trail", "ultra_run": "trail",
     "running": "course", "street_running": "course", "track_running": "course",      # le tapis de course n'a pas de trace
+    "hiking": "rando", "walking": "marche", "casual_walking": "marche", "speed_walking": "marche",
     "road_biking": "route", "cycling": "route", "e_bike_fitness": "route", "recumbent_cycling": "route", "bike_touring": "route",
 }
 AVEC_VELO = {"vtt", "gravel", "route"}
+PIED = {"trail", "course", "rando", "marche"}      # allures lentes : seuil d'arrêt plus bas
 COURSE = {"trail", "course"}              # pratiques à pied dont on garde aussi la fréquence cardiaque et la vitesse ascensionnelle
 SPORTS_DEFAUT = ["vtt", "gravel", "route"]      # tant que l'application n'a pas enregistré de choix
 
 
 def sports_choisis():
-    """Sports dont les sorties sont reprises. Les autres (course, randonnée, marche…) sont laissés dans Garmin."""
+    """Sports dont les sorties sont reprises. Les autres sont laissés dans Garmin."""
     try:
         choix = json.loads(PROFIL.read_text("utf-8")).get("sports")
     except (OSError, ValueError):
@@ -401,7 +403,7 @@ def synchroniser(client, depuis_force=None, maximum=40, geocoder=commune):
                 vus.add(ident)
                 bilan["sans_gps"] += 1
                 continue
-            pts, stats = analyser(raw, 0.3 if genre in COURSE else 0.5)
+            pts, stats = analyser(raw, 0.3 if genre in PIED else 0.5)
             if any(hav(p0, pts[0]) < 150 and abs(km - stats["km"]) < 0.3 and abs(dp - (stats["dplus"] or 0)) < 30 for p0, km, dp in existantes):
                 vus.add(ident)
                 bilan["doublons"] += 1

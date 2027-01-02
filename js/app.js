@@ -45,14 +45,15 @@ const S = {
 /* ---------- Sports choisis ---------- */
 
 // settings.profil = { v, sports, fcMax, updatedAt }, synchronisé (profil.json). Sans choix enregistré, l'application garde ses pratiques d'origine.
-const SPORTS = ['vtt', 'gravel', 'route', 'rando'];
+const SPORTS = ['vtt', 'gravel', 'route'];      // les mêmes que SPORTS_DEFAUT de outils/garmin_sync.py
 const mySports = () => S.settings.profil?.sports || SPORTS;
 const mainType = () => Object.keys(TYPES).find(k => mySports().includes(k));
 // Sports montrés dans les listes : ceux choisis, et ceux dont il existe déjà des tracés, pour que rien ne disparaisse.
 const shownTypes = (...more) => Object.keys(TYPES).filter(k => mySports().includes(k) || more.includes(k) || S.tracks.some(t => t.type === k));
 const hasBikes = () => S.bikes.length > 0 || S.ht.length > 0 || mySports().some(k => TYPES[k].bike);
-// Course ou trail trouvé dans un GPX alors que ce sport n'est pas choisi : l'autre des deux s'il l'est, sinon rangé en randonnée, comme avant.
-const importType = type => !type ? mainType() : !TYPES[type].run || mySports().includes(type) ? type : mySports().find(k => TYPES[k].run) || 'rando';
+const onFoot = type => !TYPES[type].bike;
+// Sortie à pied trouvée dans un GPX alors que ce sport n'est pas choisi : le sport voisin s'il l'est (trail et course, randonnée et marche), sinon rangée en randonnée, comme avant.
+const importType = type => !type ? mainType() : !onFoot(type) || mySports().includes(type) ? type : mySports().find(k => onFoot(k) && !!TYPES[k].run === !!TYPES[type].run) || 'rando';
 async function saveProfil(more) { S.settings.profil = { v: 1, sports: mySports(), ...S.settings.profil, ...more, updatedAt: Date.now() }; await saveSettings(); scheduleSync(); }
 
 /* ---------- Valeurs dérivées ---------- */
@@ -72,16 +73,16 @@ function personal() {
   const timed = S.tracks.filter(t => t.stats.mov), factors = {};
   // En course, la forme change vite : seules les deux dernières années comptent, s'il y a assez de sorties.
   const two = new Date(Date.now() - 730 * 864e5).toISOString().slice(0, 10), lately = ts => { const a = ts.filter(t => (t.date || '') >= two); return a.length >= 5 ? a : ts; };
-  // Moins de trois sorties dans une course : l'autre course renseigne sur le rythme.
-  const ofType = type => { const a = timed.filter(t => t.type === type); return !TYPES[type].run ? a : lately(a.length >= 3 ? a : timed.filter(t => TYPES[t.type].run)); };
+  // Moins de trois sorties à pied de ce sport : le sport voisin renseigne sur le rythme.
+  const ofType = type => { const a = timed.filter(t => t.type === type); return TYPES[type].bike ? a : lately(a.length >= 3 ? a : timed.filter(t => family(t.type) === family(type))); };
   for (const type in TYPES) factors[type] = mid(ofType(type).map(t => t.stats.mov / estimate(t.type, t.stats.km, t.stats.dplus))) ?? 1;
-  // Sortie habituelle à vélo ou en marchant : celle du milieu sur les douze derniers mois, ou sur tout l'historique s'il y en a moins de dix.
+  // Sortie habituelle à vélo : celle du milieu sur les douze derniers mois, ou sur tout l'historique s'il y en a moins de dix.
   const since = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10), usual = {};
-  for (const k of ['velo', 'marche']) {
+  for (const k of ['velo']) {
     const all = timed.filter(t => family(t.type) === k), recent = all.filter(t => (t.date || '') >= since);
     usual[k] = mid((recent.length >= 10 ? recent : all).map(t => estimate(t.type, t.stats.km, t.stats.dplus, factors[t.type]))) ?? 2.5 * 3600;
   }
-  usual.course = capacity(timed, 'trail').sec;       // en courant : les capacités du moment (js/fit.js)
+  usual.course = capacity(timed, 'trail').sec; usual.marche = capacity(timed, 'rando').sec;       // à pied : les capacités du moment (js/fit.js)
   return (refs = { factors, usual, fcMax: new Map(), caps: {} });
 }
 const capOf = type => personal().caps[type] ||= capacity(S.tracks, type);
@@ -1020,7 +1021,7 @@ async function importFiles(files) {
   for (const file of files) {
     try {
       for (const g of parseGpx(await file.text(), file.name)) {
-        const type = importType(g.type), { pts, stats } = analyse(g.raw, TYPES[type].run ? 0.3 : 0.5), plan = asPlan || !stats.mov;
+        const type = importType(g.type), { pts, stats } = analyse(g.raw, onFoot(type) ? 0.3 : 0.5), plan = asPlan || !stats.mov;
         const same = S.tracks.find(t => isPlan(t) === plan && hav(t.pts[0], pts[0]) < 150 && Math.abs(t.stats.km - stats.km) < 0.3 && Math.abs((t.stats.dplus || 0) - (stats.dplus || 0)) < 30);
         if (same) { dup++; continue; }
         const date = plan ? null : g.date;
@@ -1448,37 +1449,37 @@ function viewIdeas() {
 
 // En course, le dénivelé se choisit aussi quand on raisonne en temps ; à vélo, seulement avec la distance.
 const ideaType = () => S.idea.type || mainType();
-const wantsDp = () => S.idea.mode === 'km' || !!TYPES[ideaType()].run;
+const wantsDp = () => S.idea.mode === 'km' || onFoot(ideaType());
 const dpField = () => `<div class="field"><label for="i-dp">Dénivelé (m, facultatif)</label><input type="number" id="i-dp" data-i="dp" min="0" max="6000" step="50" value="${esc(S.idea.dp)}"></div>`;
 
 // Demande réglée d'avance sur les capacités (i.fit : easy, usual, long), jusqu'à ce que la personne écrive ses propres valeurs (i.fit vide).
 function fillAsk() {
   const i = S.idea, type = ideaType(); if (!i.fit) return;
-  if (!TYPES[type].run) { if (i.fitted) Object.assign(i, { dur: 2, km: 30, dp: '', fitted: false }); return; }
+  if (!onFoot(type)) { if (i.fitted) Object.assign(i, { dur: 2, km: 30, dp: '', fitted: false }); return; }
   Object.assign(i, askValues(type, i.fit), { fitted: true });
 }
 function askValues(type, level) {
   const a = askFor(capOf(type), level), T = TYPES[type], h = Math.max(0.5, Math.floor(a.sec / 900 + 0.3) / 4), dp = Math.round(Math.min(a.dp, a.dp * h * 3600 / a.sec) / 50) * 50;
-  // En course à pied, pas de dénivelé imposé : celui du quartier convient.
-  return { dur: h, dp: type === 'trail' && dp ? dp : '', km: Math.max(2, Math.round((h / factor(type) - dp / T.climb) * T.flat)) };
+  // En ville (course à pied, marche), pas de dénivelé imposé : celui du quartier convient.
+  return { dur: h, dp: !T.town && dp ? dp : '', km: Math.max(2, Math.round((h / factor(type) - dp / T.climb) * T.flat)) };
 }
 const asked = type => { const i = S.idea; return { sec: i.mode === 'dur' ? +i.dur * 3600 : estimate(type, +i.km, +i.dp || 0, factor(type)), dp: wantsDp() ? +i.dp || 0 : 0 }; };
 // Dépassement d'un parcours proposé. Ce que la personne demande elle-même n'est pas compté contre lui : elle est prévenue au moment de la demande.
 function beyond(type, sec, dp) {
-  if (!TYPES[type].run) return 0;
+  if (!onFoot(type)) return 0;
   const c = capOf(type), a = asked(type);
   return overFit({ max: Math.max(c.max, a.sec * 1.1), dpMax: Math.max(c.dpMax, a.dp * 1.1) }, sec, dp);
 }
-const beyondTag = (type, sec, dp) => TYPES[type].run && overFit(capOf(type), sec, dp) > 0.05 ? '<span class="tag">⚠︎ au-dessus de vos sorties récentes</span>' : '';
+const beyondTag = (type, sec, dp) => onFoot(type) && overFit(capOf(type), sec, dp) > 0.05 ? `<span class="tag">⚠︎ ${capOf(type).state === 'new' ? 'long pour débuter' : 'au-dessus de vos sorties récentes'}</span>` : '';
 
 // Choix à la mesure de la personne, et ce sur quoi ils reposent.
 function runHint() {
-  const i = S.idea, type = ideaType(); if (!TYPES[type].run) return '';
-  const c = capOf(type), a = asked(type), name = TYPES[type].label.toLowerCase();
+  const i = S.idea, type = ideaType(); if (!onFoot(type)) return '';
+  const c = capOf(type), a = asked(type), name = TYPES[type].label.toLowerCase(), doing = TYPES[type].run ? 'en courant' : 'à pied';
   const chip = k => { const v = askValues(type, k); return `<button class="chip${i.fit === k ? ' on' : ''}" aria-pressed="${i.fit === k}" data-act="askfit" data-v="${k}">${LEVELS_ASK[k]} : ${i.mode === 'dur' ? fmtDur(v.dur * 3600) : `${v.km} km`}${v.dp ? `, ${fr(v.dp)} m D+` : ''}</button>`; };
-  const why = c.state === 'new' ? 'Pas encore assez de sorties pour vous connaître : ces propositions sont prudentes et les durées sont des moyennes. Elles s\'ajusteront après trois sorties chronométrées. Si vous courez déjà régulièrement, indiquez vos propres valeurs.'
-    : c.state === 'back' ? `${c.n ? `Seulement ${c.n} sortie${c.n > 1 ? 's' : ''} en courant` : 'Aucune sortie en courant'} depuis 3 mois : ces propositions sont réduites pour une reprise.`
-    : `D'après vos ${c.n} sorties en courant des 3 derniers mois. Parmi les plus grosses : ${fmtDur(c.long)}${c.high ? ` et ${fr(c.high)} m D+` : ''}.`;
+  const why = c.state === 'new' ? 'Pas encore assez de sorties pour vous connaître : ces propositions sont prudentes et les durées sont des moyennes. Elles s\'ajusteront après trois sorties chronométrées. Si vous sortez déjà régulièrement, indiquez vos propres valeurs.'
+    : c.state === 'back' ? `${c.n ? `Seulement ${c.n} sortie${c.n > 1 ? 's' : ''} ${doing}` : `Aucune sortie ${doing}`} depuis 3 mois : ces propositions sont réduites pour une reprise.`
+    : `D'après vos ${c.n} sorties ${doing} des 3 derniers mois. Parmi les plus grosses : ${fmtDur(c.long)}${c.high ? ` et ${fr(c.high)} m D+` : ''}.`;
   const long = a.sec > c.max * 1.02, high = a.dp > c.dpMax * 1.02;
   return `<div class="field"><span class="muted small">À votre mesure (${name})</span><div class="chips">${Object.keys(LEVELS_ASK).map(chip).join('')}</div></div>
     <p class="muted small">${why}</p>
@@ -1567,8 +1568,8 @@ function loopGoal(type, start) {
   const est = st => estimate(type, st.km, st.dplus ?? st.km * climb, f);
   // Dénivelé voulu : en temps, il prend sa part de la durée et la distance se contente du reste.
   const dp = i.dp && wantsDp() ? +i.dp : 0;
-  const km = hours && dp && TYPES[type].run ? (hours / f - dp / TYPES[type].climb) * TYPES[type].flat : hours ? hours * 3600 / (est({ km: 100, dplus: 100 * climb }) / 100) : +i.km;
-  return { hours, km, dp, steep: !!(dp && TYPES[type].run), town: !!TYPES[type].town, dir: i.dir === '' ? null : +i.dir, prefs: prefsOf(type), est, ratio: st => hours ? est(st) / 3600 / hours : st.km / km };
+  const km = hours && dp && onFoot(type) ? (hours / f - dp / TYPES[type].climb) * TYPES[type].flat : hours ? hours * 3600 / (est({ km: 100, dplus: 100 * climb }) / 100) : +i.km;
+  return { hours, km, dp, steep: !!dp && onFoot(type), town: !!TYPES[type].town, dir: i.dir === '' ? null : +i.dir, prefs: prefsOf(type), est, ratio: st => hours ? est(st) / 3600 / hours : st.km / km };
 }
 // Écart avec le dénivelé voulu, plus ce qui dépasse les capacités de la personne en courant.
 const dpGap = (l, goal) => (goal.dp ? Math.abs((l.stats.dplus || 0) - goal.dp) / goal.dp : 0) + beyond(l.type, goal.est(l.stats), l.stats.dplus);
@@ -1583,6 +1584,7 @@ const COSTING = {
   route:  ['bicycle', { bicycle: { bicycle_type: 'Road', use_ferry: 0, use_roads: 0.6, avoid_bad_surfaces: 0.9 } }],
   rando:  ['pedestrian', { pedestrian: { use_ferry: 0, use_hills: 0.8 } }],
   trail:  ['pedestrian', { pedestrian: { use_ferry: 0, use_hills: 1, use_tracks: 1, walkway_factor: 1.5, sidewalk_factor: 3, max_hiking_difficulty: 3 } }],
+  marche: ['pedestrian', { pedestrian: { use_ferry: 0, walkway_factor: 0.8, max_hiking_difficulty: 1 } }],
   course: ['pedestrian', { pedestrian: { use_ferry: 0, walkway_factor: 0.8, max_hiking_difficulty: 1 } }],
 };
 
@@ -1689,10 +1691,11 @@ async function outOfTown(cands) {
 
 // Calcul sur sentiers : serveur public BRouter (brouter.de), sans compte, avec des profils qui fuient le goudron.
 const BROUTER = 'https://brouter.de/brouter';
-const BR_PROFILE = { vtt: { file: 'mtb' }, gravel: { file: 'gravel' }, rando: { file: 'hiking-mountain' }, trail: { file: 'hiking-mountain', set: { path_preference: 4, hiking_routes_preference: 0.1 } },
+const BR_PROFILE = { vtt: { file: 'mtb' }, gravel: { file: 'gravel' }, rando: { file: 'hiking-mountain', set: { path_preference: 4 } }, trail: { file: 'hiking-mountain', set: { path_preference: 4, hiking_routes_preference: 0.1 } },
   course: { file: 'hiking-mountain', set: { consider_town: 'false', consider_noise: 'true', hiking_routes_preference: 0, SAC_scale_limit: 1 },
     // Pistes cyclables d'abord, rues ensuite : le profil d'origine les met à égalité.
     swap: [[/(highway=cycleway +then.*iswet +1\.0 )1\.1/, (_, a) => a + '1.0'], [/(highway=residential\|living_street\s+then.*iswet +1\.0 )1\.1/, (_, a) => a + '1.5'], [/(highway=service +then.*iswet +1\.1 )1\.2/, (_, a) => a + '1.5']] }, route: { builtin: 'fastbike', opts: '&profile:allow_ferries=0&profile:consider_town=1' } };
+BR_PROFILE.marche = BR_PROFILE.course;
 const brIds = {};
 async function brProfile(type, force, prefs) {
   const p = BR_PROFILE[type], id = type + (prefs ? JSON.stringify(prefs) : '');
@@ -1874,7 +1877,7 @@ async function makeLoop(type, start, goal, toward, clockwise, engine, net) {
         if (roadShare(other) < roadShare(loop) - 0.03 && Math.abs(goal.ratio(other.stats) - 1) <= Math.abs(goal.ratio(loop.stats) - 1) + 0.15 && marksOf(other).avoid <= marksOf(loop).avoid && prefMiss(other) <= prefMiss(loop) + 0.1) loop = other;
       } catch (_) { /* la boucle d'origine reste valable */ }
     }
-    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + (isBanned(loop) ? 10 : 0) + townShare(loop) + loop.overlap * 0.8 + roadCost(loop) + prefMiss(loop) * 0.4 + dpGap(loop, goal) * (goal.steep || TYPES[type].run ? 0.7 : 0);
+    const ratio = goal.ratio(loop.stats), gap = Math.abs(ratio - 1), miss = gap + (isBanned(loop) ? 10 : 0) + townShare(loop) + loop.overlap * 0.8 + roadCost(loop) + prefMiss(loop) * 0.4 + dpGap(loop, goal) * (goal.steep || onFoot(type) ? 0.7 : 0);
     if (miss < bestGap) { best = loop; bestGap = miss; }
     if (gap < (goal.hours ? 0.1 : 0.2) && !isBanned(loop) && !(goal.steep && dpGap(loop, goal) > 0.15)) break;
     if (up > 20 && loop.stats.dplus) rise = Math.max(1, Math.min(6, loop.stats.dplus / up));
@@ -2520,7 +2523,7 @@ function viewTrainer() {
 /* ---------- Course : fiche, statistiques, choix des sports ---------- */
 
 const sportsHtml = () => `<div class="sports" role="group" aria-label="Sports pratiqués">${Object.entries(TYPES).map(([k, T]) => `<button class="chip" data-act="sport" data-v="${k}" aria-pressed="${mySports().includes(k)}" style="--tc:${T.color}">${T.label}</button>`).join('')}</div>
-  <p class="muted small">Touchez les sports que vous pratiquez : les autres n'apparaissent pas dans l'application. Un sport dont vous avez déjà des sorties reste visible. Les sorties sont reprises de Garmin quand le sport est choisi, sauf la randonnée pour l'instant.</p>`;
+  <p class="muted small">Touchez les sports que vous pratiquez : les autres n'apparaissent pas dans l'application. Un sport dont vous avez déjà des sorties reste visible. Les sorties sont reprises de Garmin quand le sport est choisi.</p>`;
 // Première ouverture, sur un appareil sans sortie ni synchronisation.
 const welcomeHtml = () => S.tracks.length || S.settings.gh.token || S.settings.profil?.seen ? '' : `<div class="box ask"><p><b>Bienvenue. Quels sports pratiquez-vous ?</b></p>${sportsHtml()}<button class="btn primary" data-act="sportsok">C'est bon</button></div>`;
 
@@ -2598,11 +2601,11 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version 3.54 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
+  <p class="muted small">VTT-GPS version 3.55 · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
 }
 
 // Fiche d'aide de la page affichée ; null là où un toucher de trop ferait perdre une saisie en cours.
-const helpWho = () => ({ run: shownTypes().some(k => TYPES[k].run), bike: hasBikes(), vtt: shownTypes().includes('vtt') });
+const helpWho = () => ({ foot: shownTypes().some(onFoot), run: shownTypes().some(k => TYPES[k].run), bike: hasBikes(), vtt: shownTypes().includes('vtt') });
 function helpFor(t) {
   if (S.note) return null;
   if (S.live) return S.live.stage === 'go' ? 'direct' : S.live.free ? 'rdv' : 'bloque';
@@ -2610,7 +2613,7 @@ function helpFor(t) {
   if (S.edit) return 'parcours'; if (S.segEdit) return 'segments';
   if (t) return isPlan(t) ? 'parcours' : isRun(t) ? 'seance' : 'fiche';
   if (S.tab === 'sorties') return S.htOpen ? 'ht' : S.runOpen ? 'stats' : S.segList ? 'segments' : 'sorties';
-  return { idees: { loop: TYPES[ideaType()].run ? 'mesure' : 'boucle', zone: 'zone', via: 'points' }[S.idea.how], parcours: 'parcours', velos: 'velos', reglages: '' }[S.tab] ?? null;
+  return { idees: { loop: onFoot(ideaType()) ? 'mesure' : 'boucle', zone: 'zone', via: 'points' }[S.idea.how], parcours: 'parcours', velos: 'velos', reglages: '' }[S.tab] ?? null;
 }
 
 function render(fit) {
@@ -2935,8 +2938,8 @@ document.addEventListener('change', async e => {
   if (d.i === 'start' && el.value === 'pick' && isPhone()) return openPick();
   if (d.i === 'how') { S.idea.how = el.value; S.idea.start = el.value === 'loop' ? 'pos' : 'auto'; S.loops = null; S.loopMsg = ''; render(); return; }
   // Valeur écrite par la personne : le dénivelé rempli d'avance ne s'impose plus.
-  if (/^(dur|km|dp)$/.test(d.i) && TYPES[ideaType()].run) { if (S.idea.fit && d.i !== 'dp') S.idea.dp = ''; S.idea.fit = ''; }
-  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir' || d.i === 'up' || d.i === 'extend' || (TYPES[ideaType()].run && /^(dur|km|dp)$/.test(d.i))) render(); return; }
+  if (/^(dur|km|dp)$/.test(d.i) && onFoot(ideaType())) { if (S.idea.fit && d.i !== 'dp') S.idea.dp = ''; S.idea.fit = ''; }
+  if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir' || d.i === 'up' || d.i === 'extend' || (onFoot(ideaType()) && /^(dur|km|dp)$/.test(d.i))) render(); return; }
   if (d.flat != null) { S.settings.flat = +el.value; await saveSettings(); return render(); }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }

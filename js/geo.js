@@ -5,6 +5,7 @@ export const TYPES = {
   gravel: { label: 'Gravel',    color: '#9a6a00', flat: 24,  climb: 1000, bike: true },
   route:  { label: 'Route',     color: '#1c6dd0', flat: 28,  climb: 1100, bike: true },
   rando:  { label: 'Randonnée', color: '#2b8a3e', flat: 4.5, climb: 500,  bike: false },
+  marche: { label: 'Marche',    color: '#5f3dc4', flat: 5.2, climb: 500,  bike: false, town: true },
   trail:  { label: 'Trail',     color: '#0b7285', flat: 10,  climb: 900,  bike: false, run: true },
   course: { label: 'Course à pied', color: '#b5179e', flat: 10.5, climb: 1000, bike: false, run: true, town: true },      // town : ville, pistes cyclables et goudron acceptés
 };
