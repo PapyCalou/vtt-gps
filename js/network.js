@@ -163,6 +163,13 @@ function pathEdges(net, tree, target) {
   return out.reverse();
 }
 
+/** Meilleur chemin d'un nœud à un autre, préférences comprises : [[lat, lon, altitude]], ou null s'ils ne sont pas reliés. */
+export function shortest(net, src, dst) {
+  if (src === dst) return null;
+  const tree = dijkstra(net, src); if (!isFinite(tree.dist[dst])) return null;
+  return [src, ...pathEdges(net, tree, dst).map(e => net.to[e])].map(n => [net.lat[n], net.lon[n], net.ele[n]]);
+}
+
 /** Bonus des kilomètres appréciés et malus des kilomètres mis à part, en parts de la longueur totale. */
 export const markScore = (like, avoid) => avoid * 3 - Math.min(like, 0.4) * 0.8;
 
