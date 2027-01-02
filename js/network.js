@@ -163,11 +163,13 @@ function pathEdges(net, tree, target) {
   return out.reverse();
 }
 
-/** Meilleur chemin d'un nœud à un autre, préférences comprises : [[lat, lon, altitude]], ou null s'ils ne sont pas reliés. */
-export function shortest(net, src, dst) {
-  if (src === dst) return null;
-  const tree = dijkstra(net, src); if (!isFinite(tree.dist[dst])) return null;
-  return [src, ...pathEdges(net, tree, dst).map(e => net.to[e])].map(n => [net.lat[n], net.lon[n], net.ele[n]]);
+/** Tous les chemins depuis un nœud, calculés une fois : km(dst), longueur (infinie si rien n'y mène), et to(dst), le chemin. */
+export function pathsFrom(net, src) {
+  const tree = dijkstra(net, src);
+  return {
+    km: dst => (isFinite(tree.dist[dst]) ? tree.real[dst] / 1000 : Infinity),
+    to: dst => (src === dst || !isFinite(tree.dist[dst]) ? null : [src, ...pathEdges(net, tree, dst).map(e => net.to[e])].map(n => [net.lat[n], net.lon[n], net.ele[n]])),
+  };
 }
 
 /** Bonus des kilomètres appréciés et malus des kilomètres mis à part, en parts de la longueur totale. */

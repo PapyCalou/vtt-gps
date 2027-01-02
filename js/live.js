@@ -1,12 +1,14 @@
 // Guidage en direct sur un tracé, et retour calculé quand un chemin est bloqué. Calculs seuls : l'écran est dans app.js.
 
 import { hav, cumKm } from './geo.js';
-import { slice, passes, kmNear, resample } from './segments.js';
+import { slice, passes, kmNear, resample, pointAt } from './segments.js';
 
 export const OFF = 40;            // mètres d'écart à partir desquels on est hors du tracé
 const BACK = 25;                  // et en deçà desquels on y est revenu
 const GAP = 0.05;                 // km : le passage barré commence un peu après la position
 export const LEN = 0.5, WIDE = 1.2;   // et s'étend sur 500 m, car un retour trop serré longerait la même propriété ; sur 1,2 km si on veut s'éloigner davantage
+export const ON_PLAN = 150;        // mètres : au-delà, on a quitté le parcours et l'endroit exact du blocage n'est plus connu
+const NEAR_PLAN = 1500;           // mètres : plus loin, aucun parcours n'est reconnu
 const ASIDE = 30;                 // mètres : la suite qui revient sur le chemin d'arrivée n'est pas barrée, c'est la seule issue
 export const KEEP_MS = 12 * 3600e3;   // un guidage interrompu reprend à l'ouverture de l'application pendant 12 h
 
@@ -40,16 +42,42 @@ export function ahead(pts, c, km, len = LEN) {
   return pc[pc.length - 1] < 0.05 ? [] : out;
 }
 
-/** Parcours sur lequel on se trouve : le plus proche à moins de `max` mètres, le plus récent à distance comparable. */
-export function planAt(plans, p, max = 150) {
+/** Parcours où l'on se trouve, le plus probable d'abord : ceux à moins de 40 m (le plus récent en tête), sinon le plus proche, jusqu'à `max` mètres. */
+export function plansAt(plans, p, max = NEAR_PLAN) {
   const hits = [];
   for (const t of plans) {
     if (hav(t.pts[0], p) > t.stats.km * 1000 + max) continue;
     const d = kmNear(t.pts, cumKm(t.pts), p).d; if (d <= max) hits.push({ t, d });
   }
-  const best = Math.min(...hits.map(h => h.d));
-  return hits.filter(h => h.d <= Math.max(OFF, best + 20)).sort((a, b) => (b.t.createdAt || 0) - (a.t.createdAt || 0))[0] || null;
+  const best = Math.min(...hits.map(h => h.d)), top = Math.max(OFF, best + 20);
+  return hits.filter(h => h.d <= Math.max(ON_PLAN, top)).sort((a, b) => (a.d > top) - (b.d > top) || (b.t.createdAt || 0) - (a.t.createdAt || 0));
 }
+
+/* Reprise du parcours. On cherche un détour court, mais qui saute peu de parcours : un km sauté compte un peu moins qu'un km de détour,
+   sinon le chemin remonterait le parcours à l'envers vers le blocage pour gagner quelques mètres, puis reviendrait sur ses pas. */
+const SKIP = 0.8;
+export const joinCost = (way, skipped) => way + SKIP * skipped;
+/** Points de reprise possibles après `from` (km), tous les `step` km : [{ km, p }]. */
+export function joinSpots(pts, c, from, step) {
+  const end = c[c.length - 1], out = [];
+  for (let km = from; km < end - 0.1; km += step) out.push({ km, p: pointAt(pts, c, km) });
+  return out;
+}
+/** Meilleur endroit où quitter le chemin `way` pour reprendre le parcours après `from` : { at, km, cost } (km sur way, km sur le parcours), ou null. */
+export function bestJoin(way, pts, c, from) {
+  const end = c[c.length - 1]; if (end - from < 0.1) return null;
+  const rest = slice(pts, c, from, end), rc = cumKm(rest), wc = cumKm(way), total = wc[wc.length - 1]; let best = null;
+  for (let at = 0; ; at = Math.min(total, at + 0.02)) {
+    for (const x of passes(rest, rc, pointAt(way, wc, at))) {
+      if (x.d > 20) continue;
+      const cost = joinCost(at, x.km); if (!best || cost < best.cost) best = { at, km: from + x.km, cost };
+    }
+    if (at >= total) return best;
+  }
+}
+
+/** Parcours quitté avant d'avoir demandé de l'aide : sa partie la plus proche est tenue pour bloquée, pour ne pas y être ramené. */
+export const around = (pts, c, km, len = LEN) => slice(pts, c, Math.max(0, km - len / 2), Math.min(c[c.length - 1], km + len));
 
 const SIDES = ['nord', 'nord-est', 'est', 'sud-est', 'sud', 'sud-ouest', 'ouest', 'nord-ouest'];
 export const sideWord = deg => { const s = SIDES[Math.round(((deg % 360) + 360) % 360 / 45) % 8]; return (/^[eo]/.test(s) ? 'l\'' : 'le ') + s; };
