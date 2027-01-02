@@ -1,5 +1,6 @@
 // Demandes d'amélioration : écrites ou dictées dans l'application, rangées dans demandes.json du dépôt de données de chacun.
 // { id, ref: 'D-AAAAMMJJ-nn', title, text, status (clé de STATUS), reply, page, version, device, createdAt, updatedAt } ; une demande retirée devient { id, ref, d: 1, updatedAt }.
+//   shot: 1 : image jointe, dans captures/<id>.jpg du dépôt de données.
 //   from / extRef : demande reçue d'une autre personne et sa référence chez elle ; sentAt : envoyée à Papy.
 // Statut et réponse sont changés hors de l'application par Claude, avec outils/demande.mjs, qui avance aussi updatedAt : sans cela, l'appareil garderait l'ancienne version.
 import { mergeSegments } from './segments.js';
@@ -52,16 +53,24 @@ export function readShared(raw) {
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const live = list => list.filter(a => !a.d).sort((a, b) => b.createdAt - a.createdAt);
 
+const howTo = device => /iPhone|iPad/.test(device) ? 'Faites d\'abord la copie d\'écran (bouton latéral et volume +), puis choisissez-la ici.' : /Mac/.test(device) ? 'Faites d\'abord la copie d\'écran (Cmd + Maj + 4), puis choisissez-la ici. Vous pouvez aussi coller une image.' : 'Choisissez une image, ou collez-la ici.';
+/** Image jointe : le bouton, ou l'aperçu de l'image choisie. */
+export const askShot = (shot, device) => shot ? `<img class="ask-shot" src="${shot}" alt="Image jointe à la demande"><button class="btn" data-act="askunshot">Retirer l'image</button>`
+  : `<button class="btn" data-act="askpick">Joindre une copie d'écran</button><p class="muted small">${howTo(device)}</p>`;
+const shotBox = (shot, device) => `<input type="file" id="ask-file" accept="image/*" hidden><div id="ask-shot" class="field">${askShot(shot, device)}</div>`;
+
 /** Fenêtre de saisie. got : on colle un message reçu. */
-export const askDialog = ({ text, page, got }) => got ? `<h2 id="ask-t">Ajouter un message reçu</h2>
+export const askDialog = ({ text, page, got, shot, device }) => got ? `<h2 id="ask-t">Ajouter un message reçu</h2>
   <p>Collez ici la demande ou la réponse qu'on vous a envoyée.</p>
   <div class="field"><label for="ask-text">Message reçu</label><textarea id="ask-text" rows="6">${esc(text)}</textarea></div>
   <div class="field"><label for="ask-from">De la part de (facultatif)</label><input type="text" id="ask-from" maxlength="40" autocomplete="off"></div>
+  ${shotBox(shot, device)}
   <p class="edit-msg" id="ask-msg" role="alert"></p>
   <div class="row"><button class="btn primary" data-act="askadd">Ajouter</button><button class="btn" data-act="askclose">Annuler</button></div>`
   : `<h2 id="ask-t">Proposer une amélioration</h2>
   <div class="field"><label for="ask-text">Que voulez-vous changer ou ajouter ?</label><textarea id="ask-text" rows="5" maxlength="${MAX}" placeholder="Touchez le micro du clavier et parlez, ou écrivez.">${esc(text)}</textarea></div>
-  <p class="muted small">Page «\u00a0${esc(page)}\u00a0», version et appareil seront ajoutés. N'écrivez ni clé ni mot de passe.</p>
+  ${shotBox(shot, device)}
+  <p class="muted small">Page «\u00a0${esc(page)}\u00a0», version et appareil seront ajoutés. N'écrivez ni clé ni mot de passe, et n'en montrez pas sur l'image.</p>
   <p class="edit-msg" id="ask-msg" role="alert"></p>
   <div class="row"><button class="btn primary" data-act="asksave">Enregistrer</button><button class="btn" data-act="askclose">Annuler</button></div>
   <button class="link" data-act="asks">Voir mes demandes</button>`;
@@ -77,6 +86,7 @@ export function asksPage(list, { home, synced }) {
     <span class="ttl">${esc(a.title)}</span><span class="sub">${esc(a.ref)} · ${when(a.createdAt)}${a.from ? ` · de ${esc(a.from)}` : ''} · ${esc(a.page)}</span>
     <span class="foot"><span class="pill" style="--lc:var(--${st.color})">${st.label}</span>${a.sentAt ? `<span class="tag">Envoyée à Papy le ${when(a.sentAt)}</span>` : ''}</span>
     ${a.text !== a.title ? `<p class="ask-body">${esc(a.text)}</p>` : ''}${a.reply ? `<p class="ask-reply"><b>Réponse</b><br>${esc(a.reply)}</p>` : ''}
+    ${a.shot ? `<div class="row"><button class="btn" data-act="askshot" data-id="${esc(a.id)}">Voir l'image</button></div>` : ''}
     <div class="row">${a.extRef && (a.reply || a.status !== 'soumise') ? `<button class="btn primary" data-act="askreply" data-id="${esc(a.id)}">Envoyer la réponse</button>` : ''}${!home && !a.from ? `<button class="btn${a.sentAt ? '' : ' primary'}" data-act="asksend" data-id="${esc(a.id)}">${a.sentAt ? 'Renvoyer à Papy' : 'Envoyer à Papy'}</button>` : ''}<button class="btn danger" data-act="askdel" data-id="${esc(a.id)}">Retirer</button></div></div></li>`; }).join('')}</ul>`
     : '<div class="empty"><p><b>Aucune demande pour l\'instant.</b></p><p class="muted">Une idée en roulant ? Touchez l\'ampoule, en haut de chaque page.</p></div>'}`;
 }

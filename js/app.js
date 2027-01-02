@@ -3,7 +3,7 @@ import { MARKS, QUALITIES, REASONS, reasonLabel, reasonIn, isForbidden, whyOf, s
 import { C } from './charte.js';
 import { parseGpx, buildGpx } from './gpx.js';
 import * as db from './db.js';
-import { syncNow, askGarmin, garminAnswer } from './sync.js';
+import { syncNow, askGarmin, garminAnswer, getShot } from './sync.js';
 import { buildNetwork, nearest, pathsFrom, composeLoops, along, markScore } from './network.js';
 import { trimSpurs, overlapOf } from './spurs.js';
 import { splice } from './edit.js';
@@ -18,11 +18,11 @@ import { VIEWS, yearsOf, periods, totals, chart } from './trainer.js';
 import { KINDS, ZONES, isRun, effort, vamOf, pace, seenMax, zonesOf, guessKind, runTotals } from './run.js';
 import { capacity, askFor, overFit, LEVELS_ASK } from './fit.js';
 import { helpHtml, helpFilter } from './help.js';
-import { askDialog, asksPage, askText, replyText, readShared, mergeAsks, nextRef, titleOf, hasSecret, isHome, live as liveAsks } from './asks.js';
+import { askDialog, askShot, asksPage, askText, replyText, readShared, mergeAsks, nextRef, titleOf, hasSecret, isHome, live as liveAsks } from './asks.js';
 import { VERSION, unseen, newsDialog, newsPage } from './news.js';
 import { CHECK_MS, updateWaiting, prepareUpdate, snapshot, fresh } from './update.js';
 
-const BUILD = '3.63';      // même numéro que VERSION (js/news.js) : deux numéros différents trahissent une mise à jour arrivée en partie
+const BUILD = '3.64';      // même numéro que VERSION (js/news.js) : deux numéros différents trahissent une mise à jour arrivée en partie
 import { loadRegions, placeOf } from './regions.js';
 import { FRESH, DAYS, OFFICIAL, localIso, addDays, clock, placeKey, fetchWeather, defaultStart, during, headwind, inSeason, massifsOn, access, verdict } from './ready.js';
 
@@ -36,7 +36,7 @@ const NO_FILTER = { type: '', year: '', month: '', country: '', region: '', sect
 
 const S = {
   tracks: [], bikes: [],
-  segs: [], segEdit: null, segList: false, segFit: null,
+  segs: [], segEdit: null, segList: false, segFit: null, segOn: null,
   ht: [], htSha: null, htOpen: false, htView: 'mois', htYear: '', htMax: 20,
   runOpen: false, runView: 'mois', runKind: '', runSport: '',
   garmin: { msg: '', busy: false },
@@ -46,7 +46,7 @@ const S = {
   idea: { fit: 'usual', how: 'loop', zone: [], vias: [], back: true, ordered: false, extend: true, type: '', mode: 'dur', dur: 2, km: 30, dp: '', near: false, radius: 30, start: 'pos', net: 'mix', around: '15', aroundKm: 30, dir: '', up: false, upMin: 10, down: false }, ideaRes: null, ideaFavs: null, loopFavs: null,
   loops: null, loopSel: 0, loopMsg: '', loopMap: false, pick: null, picking: null, drawing: null,
   notes: [], note: null, bareOnce: false,
-  asks: [], ask: { text: '', page: '', got: false },
+  asks: [], ask: { text: '', page: '', got: false, shot: null }, shotq: [],
   edit: null, pType: '', mapOf: 'sorties', live: null,
 };
 
@@ -714,6 +714,7 @@ function initMap() {
     if (S.picking) { S.picking.p = [e.latlng.lat, e.latlng.lng]; return render(); }
     if (S.drawing) return drawTap([e.latlng.lat, e.latlng.lng]);
     if (S.segEdit) return segTap([e.latlng.lat, e.latlng.lng]);
+    if (S.segOn) pickSeg(null);      // toucher la carte efface la surbrillance
     if (S.sel || !(S.tab === 'idees' || (S.tab === 'carte' && S.idea.start === 'pick'))) return;
     if (S.idea.how !== 'loop' && S.idea.start !== 'pick') return;
     S.pick = [e.latlng.lat, e.latlng.lng]; S.idea.start = 'pick'; showPick();
@@ -749,9 +750,9 @@ function drawTracks(fit) {
     const line = L.polyline(t.pts.map(p => [p[0], p[1]]), { color, weight: isSel ? 6 : 4, opacity: 0.9 });
     if (!S.segEdit) line.on('click', () => openTrack(t.id)).bindTooltip(esc(t.name), { sticky: true });
     trackLayer.addLayer(line);
-    if (isSel) { if (!S.segEdit) drawDfci(t); drawSlopes(t, S.segEdit ? [] : shownSegs(t).map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
+    if (isSel) { if (!S.segEdit) { drawDfci(t); drawPicked(); } drawSlopes(t, S.segEdit ? [] : shownSegs(t).map(s => ({ pts: s.pts, mark: mainMark(s) }))); }
     if (!isSel) trackLayer.addLayer(L.circleMarker([t.pts[0][0], t.pts[0][1]], { radius: 5, color: C.white, weight: 2, fillColor: color, fillOpacity: 1, interactive: false }));
-    if (isSel) { selLine = line; drawSigns(S.segEdit ? segsOf(t.type) : shownSegs(t)); drawEnds(t); arrowPts = t.pts; drawArrows(); }
+    if (isSel) { selLine = line; drawSigns(S.segEdit ? segsOf(t.type) : shownSegs(t)); drawEnds(t); if (!S.segEdit) drawPickedEnds(); arrowPts = t.pts; drawArrows(); }
   }
   if (!S.sel && S.tab === 'idees' || showLoops) drawArea();
   if (showLoops) {
@@ -767,7 +768,11 @@ function drawTracks(fit) {
     if (fit) { map.fitBounds(L.latLngBounds(S.loops.flatMap(lp => lp.pts.map(p => [p[0], p[1]]))), { padding: [30, 30] }); return; }
   }
   if (S.segEdit) drawSegEdit();
-  else if (!S.sel) for (const s of S.tab === 'idees' || showLoops || planMap ? [] : segsOf(S.segList ? '' : S.f.type)) { drawSeg(s.pts, mainMark(s), s); drawSigns([s]); }
+  else if (!S.sel) {
+    if (S.segList) drawPicked();
+    for (const s of S.tab === 'idees' || showLoops || planMap ? [] : segsOf(S.segList ? '' : S.f.type)) { drawSeg(s.pts, mainMark(s), s); drawSigns([s]); }
+    if (S.segList) drawPickedEnds();
+  }
   if (all && S.tab !== 'idees') drawNotes();
   const target = S.segFit && S.segs.find(s => s.id === S.segFit && !s.d); S.segFit = null;
   if (target) return map.fitBounds(L.latLngBounds(target.pts.map(p => [p[0], p[1]])), { padding: [30, 30], maxZoom: 16 });
@@ -790,6 +795,24 @@ function drawSigns(segs) {
     if (free) m.bindPopup(`<b>${esc(s.name)}</b><br>${ways.length > 1 ? sign.both : `${ways[0].label} : ${sign.word}`}${why ? `<br>Raison : ${why.toLowerCase()}` : ''}`, { maxWidth: 190, autoPanPaddingTopLeft: [70, 12], autoPanPaddingBottomRight: [60, 12] });
     trackLayer.addLayer(m);
   }
+}
+
+// Segment choisi dans la liste : un large contour noir sous le tracé, avec son début et sa fin. Il vaut pour la page où il a été choisi.
+const picked = () => S.segOn && S.segOn.on === S.sel ? S.segs.find(s => s.id === S.segOn.id && !s.d) : null;
+function drawPicked() {
+  const s = picked(); if (!s) return;
+  for (const [color, weight] of [[C.ink, 28], [C.white, 20]]) trackLayer.addLayer(L.polyline(s.pts.map(p => [p[0], p[1]]), { color, weight, opacity: 1, interactive: false }));
+}
+function drawPickedEnds() {
+  const s = picked(); if (!s) return;
+  for (const [p, label] of [[s.pts[0], 'Début'], [s.pts[s.pts.length - 1], 'Fin']]) trackLayer.addLayer(L.circleMarker([p[0], p[1]], { radius: 7, color: C.white, weight: 3, fillColor: C.ink, fillOpacity: 1, interactive: false }).bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -8], className: 'endtip' }));
+}
+/** Sans redessiner la page : un nom est peut-être en cours de saisie. La carte ne bouge que si le segment n'y est pas visible. */
+function pickSeg(id) {
+  const s = S.segs.find(x => x.id === id && !x.d); S.segOn = s ? { id, on: S.sel } : null;
+  for (const el of document.querySelectorAll('[data-seg]')) el.classList.toggle('on', el.dataset.seg === id);
+  if (s && !inView(s.pts)) S.segFit = id;
+  drawTracks();
 }
 
 // Un segment marqué : trait coloré bordé de blanc, en pointillés quand il est à éviter, gris quand il est sans avis.
@@ -822,7 +845,7 @@ const dfciLine = (ll, pane, color, weight) => L.polyline(ll, { pane, renderer: d
 /** Bande jaune sous les portions du tracé qui suivent une piste DFCI (absente pendant le marquage d'un segment, lui aussi en jaune) ; les pistes sont demandées à l'IGN la première fois. */
 function drawDfci(t) {
   const d = dfciOf(t.pts); if (!d) return askDfci(t.pts);
-  for (const [color, weight] of [[DFCI.edge, 24], [DFCI.fill, 20]]) for (const r of d.runs) trackLayer.addLayer(dfciLine(r.pts.map(p => [p[0], p[1]]), 'dfci', color, weight));
+  for (const [color, weight] of [[DFCI.edge, 16], [DFCI.fill, 14]]) for (const r of d.runs) trackLayer.addLayer(dfciLine(r.pts.map(p => [p[0], p[1]]), 'dfci', color, weight));
 }
 const dfciAsked = new WeakMap();               // tracé -> 'wait' ou heure de l'échec
 async function askDfci(pts) {
@@ -1138,7 +1161,7 @@ async function doSync(silent) {
   S.syncMsg = 'Synchronisation en cours…'; if (!silent) render();
   try {
     const r = await syncNow(g, {
-      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs, notes: S.notes, asks: S.asks, profil: S.settings.profil, htSha: S.htSha, first: !S.settings.lastSync,
+      tracks: S.tracks, bikes: S.bikes, bikesAt: S.settings.bikesAt, defaults: S.settings.defaults, tombs: S.settings.tombs, segs: S.segs, notes: S.notes, asks: S.asks, shots: { list: [...S.shotq], read: id => db.getKV('shot:' + id), done: shotDone }, profil: S.settings.profil, htSha: S.htSha, first: !S.settings.lastSync,
       putTrack: t => db.putTrack(t), delTrack: id => db.delTrack(id),
       setBikes: async (b, at, def) => { S.bikes = b; S.settings.bikesAt = at; S.settings.defaults = def; await db.setKV('bikes', b); },
       setSegs: async remote => { S.segs = mergeSegments(S.segs, remote); await db.setKV('segs', S.segs); },
@@ -1150,7 +1173,7 @@ async function doSync(silent) {
     });
     S.tracks = await db.allTracks();
     S.settings.lastSync = Date.now(); await saveSettings();
-    S.syncMsg = `Synchronisé : ${r.down} reçue${r.down > 1 ? 's' : ''}, ${r.up} envoyée${r.up > 1 ? 's' : ''}, ${r.del} supprimée${r.del > 1 ? 's' : ''}.`;
+    S.syncMsg = `Synchronisé : ${r.down} reçue${r.down > 1 ? 's' : ''}, ${r.up} envoyée${r.up > 1 ? 's' : ''}, ${r.del} supprimée${r.del > 1 ? 's' : ''}.${r.shotErr ? ' Une image jointe partira à la prochaine synchronisation.' : ''}`;
     if (!silent || r.down || r.del || r.segs || r.notes || r.asks || r.ht || r.profil) render(!!r.down && !S.segEdit && !S.edit && !S.live);
     return true;
   } catch (e) { S.syncMsg = 'Échec : ' + e.message; if (!silent) render(); return false; }
@@ -1326,7 +1349,7 @@ function segRow(s) {
   const says = waysOf(s.pts).filter(w => markOf(s, w.back)).map(w => { const k = markOf(s, w.back); return `<span class="tag mark" style="--mc:var(--${k})">${k === 'like' ? '★ ' : ''}${w.label} : ${MARKS[k].label.toLowerCase()}</span>`; });
   const both = markOf(s, false) === 'avoid' && markOf(s, true) === 'avoid' ? ['<span class="tag mark" style="--mc:var(--avoid)">Interdit</span>'] : says;
   const quals = [reasonLabel(whyOf(s)), s.level != null && LEVELS[s.level]?.label, ...QUALITIES.tags.filter(([v]) => s.tags?.includes(v)).map(([, l]) => l), wayLabel(s.way)].filter(Boolean).map(l => `<span class="tag">${l}</span>`);
-  return `<li><div class="card" style="--tc:var(--${mainMark(s) || 'muted'})">
+  return `<li><div class="card${picked() === s ? ' on' : ''}" data-seg="${s.id}" style="--tc:var(--${mainMark(s) || 'muted'})">
     <input class="title-input seg-name" type="text" data-sn="${s.id}" id="sn-${s.id}" value="${esc(s.name)}" aria-label="Nom du segment">
     <span class="sub">${TYPES[s.type].label} · ${fr(s.km, 1)} km · ${fr(climb(s.pts))} m D+ · ${fr(climb([...s.pts].reverse()))} m D−</span>
     ${both.length + quals.length ? `<span class="foot">${both.join('')}${quals.join('')}</span>` : ''}
@@ -2267,8 +2290,13 @@ async function saveLoop(n) {
    said : avis donné, { id du segment, was : le segment avant cet avis ou null } ; ban : segment que le tracé doit quitter. */
 function openEdit(from, t, name) {
   S.edit = { from, name, type: t.type, pts: t.pts, stats: t.stats, undo: [], run: 0, ...noPart() };
-  render(true);
+  renderAt(t.pts);
 }
+// La personne a zoomé sur une partie du tracé : on garde sa vue. La carte n'est recadrée que si le tracé y est entier, ou n'y est pas du tout.
+const inView = pts => pts.every(p => map.getBounds().contains([p[0], p[1]]));
+const canFit = pts => { const b = map.getBounds(); return inView(pts) || !pts.some((p, i) => i && b.intersects(L.latLngBounds([pts[i - 1][0], pts[i - 1][1]], [p[0], p[1]]))); };
+function renderAt(pts) { render(canFit(pts)); $('#panel').scrollTop = 0; }
+function renderPart() { const e = S.edit; render(canFit(e.pts) || !inView(slice(e.pts, cumKm(e.pts), e.a, e.b))); $('#panel').scrollTop = 0; }
 const noPart = () => ({ a: null, b: null, via: [], cand: null, tried: [], busy: false, msg: '', rate: false, alts: [], said: null, ban: null });
 const resetPart = e => { dropBlank(e); e.run++; Object.assign(e, noPart()); };
 const editOwn = e => !!e.from.id && plans().some(t => t.id === e.from.id);      // un parcours mémorisé se modifie sur place, le reste donne un nouveau parcours
@@ -2290,7 +2318,7 @@ function editTap(p) {
   if (e.a == null) { e.a = k.km; e.msg = ''; return render(); }
   if (Math.abs(k.km - e.a) < 0.05) return toast('Choisissez un point plus éloigné du début.');
   [e.a, e.b] = [Math.min(e.a, k.km), Math.max(e.a, k.km)];
-  render(true);
+  renderPart();
 }
 
 // Calcule un chemin entre les deux bouts de la portion. Sans point de passage, l'ancien chemin est contourné, comme les propositions déjà vues.
@@ -2386,7 +2414,7 @@ function rateTap(p) {
   const e = S.edit, c = cumKm(e.pts), at = passes(e.pts, c, p);
   if (e.said) return;
   if (Math.min(...at.map(x => x.d)) > farTap(p)) return toast('Touchez plus près du tracé.');
-  if (e.b == null) { e.alts = at.map(x => x.km); ratePick(0); return render(true); }
+  if (e.b == null) { e.alts = at.map(x => x.km); ratePick(0); return renderPart(); }
   const [, k, km] = at.flatMap(x => ['a', 'b'].map(k => [Math.abs(x.km - e[k]), k, x.km])).sort((x, y) => x[0] - y[0])[0], next = { a: e.a, b: e.b, [k]: km };
   if (next.b - next.a < 0.06) return toast('Ce passage serait trop court.');
   Object.assign(e, next); render();
@@ -2809,8 +2837,8 @@ function pageName() {
 const deviceName = () => { const ua = navigator.userAgent; return (/iPhone/.test(ua) ? 'iPhone' : IOS ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : 'ordinateur') + (navigator.standalone || matchMedia('(display-mode: standalone)').matches ? ', application installée' : ', navigateur'); };
 // Fenêtre posée par-dessus la page : rien de ce qui est en cours (guidage, note, tracé) n'est perdu. Un texte abandonné est gardé pour la fois suivante.
 function openAsk(got) {
-  const a = S.ask, d = $('#ask'); if (a.got !== got) a.text = ''; a.got = got; a.page = pageName();
-  d.innerHTML = askDialog(a); if (!d.open) d.showModal(); $('#ask-text').focus();
+  const a = S.ask, d = $('#ask'); if (a.got !== got) { a.text = ''; a.shot = null; } a.got = got; a.page = pageName();
+  d.innerHTML = askDialog({ ...a, device: deviceName() }); if (!d.open) d.showModal(); $('#ask-text').focus();
 }
 function askRead() {
   const text = $('#ask-text').value.trim(), say = m => { $('#ask-msg').textContent = m; $('#ask-text').focus(); };
@@ -2818,13 +2846,41 @@ function askRead() {
   if (hasSecret(text, S.settings.gh.token)) return say('Ce texte contient ce qui ressemble à une clé d\'accès. Retirez-la avant d\'enregistrer.');
   return text;
 }
+// Copie d'écran jointe : réduite, gardée sur l'appareil sous « shot:<demande> », puis envoyée dans captures/ du dépôt de données.
+const SHOT_MAX = 900000;      // GitHub ne rend pas directement un fichier de plus de 1 Mo
+async function shrink(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    for (let side = 2000, q = 0.85; side > 500; side *= 0.8, q -= 0.05) {
+      const k = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement('canvas'); cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+      const g = cv.getContext('2d'); g.fillStyle = C.white; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(img, 0, 0, cv.width, cv.height);
+      const data = cv.toDataURL('image/jpeg', q); if (data.length < SHOT_MAX) return data;
+    }
+    throw new Error('image trop lourde');
+  } finally { URL.revokeObjectURL(url); }
+}
+function shotField(msg = '') { $('#ask-shot').innerHTML = askShot(S.ask.shot, deviceName()); $('#ask-msg').textContent = msg; }
+async function shotAdd(file) {
+  if (!file) return;
+  try { S.ask.shot = await shrink(file); if ($('#ask').open) shotField(); }
+  catch (e) { if ($('#ask').open) shotField('Cette image n\'est pas lisible. Choisissez une photo ou une copie d\'écran.'); }
+}
+const saveShotq = () => db.setKV('shotq', S.shotq);
+function shotDone(x) { S.shotq = S.shotq.filter(y => y !== x); return saveShotq(); }
+const fileOf = (data, name) => { const b = atob(data.split(',')[1]), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new File([u], name, { type: 'image/jpeg' }); };
+
 async function askPut(a) {
-  const at = Date.now(); S.asks.push({ id: uid(), ref: nextRef(S.asks, at), title: titleOf(a.text), status: 'soumise', reply: '', ...a, createdAt: at, updatedAt: at });
+  const at = Date.now(), id = uid();
+  if (S.ask.shot) { await db.setKV('shot:' + id, S.ask.shot); S.shotq.push({ id }); await saveShotq(); a.shot = 1; S.ask.shot = null; }
+  S.asks.push({ id, ref: nextRef(S.asks, at), title: titleOf(a.text), status: 'soumise', reply: '', ...a, createdAt: at, updatedAt: at });
   S.ask.text = ''; await saveAsks(); $('#ask').close(); return S.asks[S.asks.length - 1].ref;
 }
 async function askShare(id, text, sent) {
-  const a = S.asks.find(x => x.id === id);
-  if (navigator.share) { try { await navigator.share({ text: text(a) }); } catch (e) { if (e.name !== 'AbortError') toast('Le partage n\'a pas marché. Réessayez.'); return; } }
+  const a = S.asks.find(x => x.id === id), shot = sent && a.shot && await db.getKV('shot:' + id).catch(() => null);
+  const files = shot ? [fileOf(shot, a.ref + '.jpg')] : [], withImage = files.length && navigator.canShare?.({ files });
+  if (sent && a.shot && !withImage) toast('L\'image ne part pas avec le message : joignez-la vous-même.');
+  if (navigator.share) { try { await navigator.share({ text: text(a), ...(withImage && { files }) }); } catch (e) { if (e.name !== 'AbortError') toast('Le partage n\'a pas marché. Réessayez.'); return; } }
   else { try { await navigator.clipboard.writeText(text(a)); toast('Message copié : collez-le dans un message ou un mail.'); } catch (e) { return toast('La copie n\'a pas marché. Essayez depuis l\'iPhone.'); } }
   if (sent) { a.sentAt = a.updatedAt = Date.now(); await saveAsks(); render(); }
 }
@@ -2900,7 +2956,7 @@ function resume(r) {
   render(); setTimeout(() => map.setView(...r.view, { animate: false }), 50);
 }
 
-function openTrack(id) { S.queue = S.f.diff === 'none' ? visible().map(t => t.id) : []; S.sel = id; S.segEdit = null; render(true); }
+function openTrack(id) { S.queue = S.f.diff === 'none' ? visible().map(t => t.id) : []; S.sel = id; S.segEdit = S.segOn = null; render(true); }
 
 /* ---------- Événements ---------- */
 
@@ -2917,12 +2973,12 @@ const ACTIONS = {
   toideas: () => { S.tab = 'idees'; render(true); $('#loops').scrollIntoView(); },
   edit: () => { const t = S.tracks.find(x => x.id === S.sel); openEdit({ id: t.id }, t, t.name); },
   editloop: el => { const l = S.loops[+el.dataset.n]; S.loopSel = +el.dataset.n; openEdit({ loop: true }, l, ''); },
-  rateloop: el => { const l = S.loops[+el.dataset.n]; S.loopSel = +el.dataset.n; openEdit({ loop: true }, l, ''); S.edit.rate = true; render(true); },
+  rateloop: el => { const l = S.loops[+el.dataset.n]; S.loopSel = +el.dataset.n; openEdit({ loop: true }, l, ''); S.edit.rate = true; renderAt(l.pts); },
   editrate: () => { const e = S.edit; if (e.b == null) resetPart(e); e.via = []; e.cand = null; e.msg = ''; e.rate = true; render(); },
   rate: el => rate(el.dataset.v),
   ratealt: () => { ratePick((S.edit.alt + 1) % S.edit.alts.length); render(true); },
   rateundo: () => unrate(),
-  editcancel: () => { if (closeEdit()) render(true); },
+  editcancel: () => { const { pts } = S.edit; if (closeEdit()) renderAt(pts); },
   editother: () => { const e = S.edit; if (e.cand) e.tried.push(e.cand.part); return findWay(); },
   editkeep: () => { const e = S.edit, { pts, stats } = e.cand; e.undo.push({ pts: e.pts, stats: e.stats }); Object.assign(e, { pts, stats }); resetPart(e); render(); },
   editban: el => { const e = S.edit, r = ownBans(e)[+el.dataset.n], c = cumKm(e.pts); e.a = Math.max(0, r.a - 0.06); e.b = Math.min(c[c.length - 1], r.b + 0.06); e.tried = []; render(true); return findWay(); },
@@ -3017,7 +3073,16 @@ livegoal: el => { const b = S.live.block, v = el.dataset.v; if (v === b.goal) re
   asks: () => { if ($('#ask').open) $('#ask').close(); ACTIONS.help({ dataset: { v: 'asks' } }); },
   asksend: el => askShare(el.dataset.id, askText, true),
   askreply: el => askShare(el.dataset.id, replyText),
-  askdel: async el => { const k = S.asks.findIndex(a => a.id === el.dataset.id), a = S.asks[k]; if (!confirm(`Retirer la demande ${a.ref} ?`)) return; S.asks[k] = { id: a.id, ref: a.ref, d: 1, createdAt: a.createdAt, updatedAt: Date.now() }; await saveAsks(); render(); },
+  askdel: async el => { const k = S.asks.findIndex(a => a.id === el.dataset.id), a = S.asks[k]; if (!confirm(`Retirer la demande ${a.ref} ?`)) return; S.asks[k] = { id: a.id, ref: a.ref, d: 1, createdAt: a.createdAt, updatedAt: Date.now() }; if (a.shot) { S.shotq = [...S.shotq.filter(x => x.id !== a.id), { id: a.id, d: 1 }]; await saveShotq(); await db.setKV('shot:' + a.id, null); } await saveAsks(); render(); },
+  askpick: () => $('#ask-file').click(),
+  askunshot: () => { S.ask.shot = null; shotField(); },
+  askshot: async el => {
+    const a = S.asks.find(x => x.id === el.dataset.id), g = S.settings.gh; el.disabled = true; el.textContent = 'Ouverture…';
+    let data = await db.getKV('shot:' + a.id).catch(() => null);
+    if (!data && g.token) { data = await getShot(g, a.id).catch(() => null); if (data) db.setKV('shot:' + a.id, data).catch(() => {}); }
+    if (!data) { el.disabled = false; el.textContent = 'Voir l\'image'; return toast('Image introuvable. Elle est peut-être encore sur l\'appareil où la demande a été écrite.'); }
+    const img = new Image(); img.src = data; img.alt = `Image jointe à la demande ${a.ref}`; img.className = 'ask-shot'; el.replaceWith(img);
+  },
   newsclose: () => $('#news').close(),
   help: el => { if ($('#news').open) $('#news').close(); if (S.help == null) S.helpTop = $('#panel').scrollTop; S.help = el.dataset.v; render(); $('#panel').scrollTop = 0; },
   helpclose: () => { S.help = null; render(); $('#panel').scrollTop = S.helpTop || 0; },
@@ -3039,10 +3104,10 @@ livegoal: el => { const b = S.live.block, v = el.dataset.v; if (v === b.goal) re
   htview: el => { S.htView = el.dataset.v; S.htYear = ''; S.htMax = 20; render(); },
   htmore: () => { S.htMax += 40; render(); },
   htbike: () => { S.htOpen = false; S.tab = 'velos'; S.editBike = 'new'; S.newBikeType = 'ht'; render(true); },
-  segs: async () => { S.segList = true; render(true); for (const s of segsOf()) await guessWay(s); },
+  segs: async () => { S.segList = true; S.segOn = null; render(true); for (const s of segsOf()) await guessWay(s); },
   segback: () => { S.segList = false; render(true); },
-  segnew: () => { S.segEdit = { a: 0, b: 0, hasA: false, hasB: false, next: 'a', name: '', v: ['', ''], q: { level: null, tags: [], way: '' } }; render(true); },
-  segcancel: () => { S.segEdit = null; render(true); },
+  segnew: () => { S.segEdit = { a: 0, b: 0, hasA: false, hasB: false, next: 'a', name: '', v: ['', ''], q: { level: null, tags: [], way: '' } }; renderAt(S.tracks.find(t => t.id === S.sel).pts); },
+  segcancel: () => { S.segEdit = null; renderAt(S.tracks.find(t => t.id === S.sel).pts); },
   // Avis d'un sens : sur un segment enregistré, ou sur celui en cours de choix (sans id).
   segway: async el => {
     const n = +el.dataset.n, v = el.dataset.v;
@@ -3082,8 +3147,8 @@ livegoal: el => { const b = S.live.block, v = el.dataset.v; if (v === b.goal) re
   },
   segshow: el => {
     const s = S.segs.find(x => x.id === el.dataset.id); S.segFit = s.id;
-    if (S.sel) { render(); $('#panel').scrollTop = 0; return; }
-    if (S.tracks.some(t => t.id === s.trackId)) openTrack(s.trackId); else { S.segList = false; S.tab = 'carte'; render(); }
+    if (S.sel) { S.segOn = { id: s.id, on: S.sel }; render(); $('#panel').scrollTop = 0; return; }
+    if (S.tracks.some(t => t.id === s.trackId)) { openTrack(s.trackId); S.segOn = { id: s.id, on: S.sel }; } else { S.segList = false; S.tab = 'carte'; render(); }
   },
   segdel: async el => {
     const k = S.segs.findIndex(x => x.id === el.dataset.id);
@@ -3194,8 +3259,14 @@ document.addEventListener('click', e => {
   }
   if (e.target.id === 'live-car') { const l = S.live; l.car = e.target.checked; return l.dest ? liveDest(l.dest.at || l.dest.p) : render(); }
   if (e.target.id === 'live-keep') { S.live.block.keep = e.target.checked; return render(); }
-  const el = e.target.closest('[data-act]');
+  const el = e.target.closest('[data-act]'), card = e.target.closest('[data-seg]');
+  if (card && !['segshow', 'segdel'].includes(el?.dataset.act)) pickSeg(card.dataset.seg);
   if (el && ACTIONS[el.dataset.act]) ACTIONS[el.dataset.act](el);
+});
+
+// Image collée dans la fenêtre des demandes.
+document.addEventListener('paste', ev => {
+  const f = $('#ask').open && [...(ev.clipboardData?.files || [])].find(x => x.type.startsWith('image/')); if (f) { ev.preventDefault(); shotAdd(f); }
 });
 
 // Curseurs et nom du segment en cours de choix : la carte et le profil suivent sans tout redessiner.
@@ -3230,6 +3301,7 @@ for (const ev of ['pointerover', 'click', 'focusin']) document.addEventListener(
 document.addEventListener('change', async e => {
   const el = e.target, d = el.dataset;
   if (el.id === 'file') { const files = [...el.files]; el.value = ''; return importFiles(files); }
+  if (el.id === 'ask-file') return shotAdd(el.files[0]);
   if (el.id === 'restore') { const f = el.files[0]; el.value = ''; return f && restore(f); }
   if (d.hty != null) { S.htYear = el.value; S.htMax = 20; return render(); }
   if (d.runkind != null) { S.runKind = el.value; return render(); }
@@ -3285,7 +3357,7 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
     S.segs = (await db.getKV('segs')) || [];
     S.notes = (await db.getKV('notes')) || [];
     S.massifs = (await db.getKV('massifs')) || null;
-    S.asks = (await db.getKV('asks')) || [];
+    S.asks = (await db.getKV('asks')) || []; S.shotq = (await db.getKV('shotq')) || [];
     const ht = await db.getKV('ht'); if (ht) { S.ht = ht.list; S.htSha = ht.sha; }
     const s = await db.getKV('settings'); if (s) S.settings = { ...S.settings, ...s, gh: { ...S.settings.gh, ...(s.gh || {}) } };
     first = !s && !S.tracks.length;

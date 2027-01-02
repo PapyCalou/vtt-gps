@@ -5,7 +5,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { STATUS, hasSecret } from '../js/asks.js';
 const [file, ref, status, reply] = process.argv.slice(2), data = JSON.parse(readFileSync(file, 'utf8')), stop = m => { console.error(m); process.exit(1); };
-if (!ref) { for (const a of data.demandes) if (!a.d) console.log(`${a.ref} [${a.status}]${a.from ? ` de ${a.from}` : ''} ${a.page}, version ${a.version}, ${a.device}\n  ${a.text.replace(/\n/g, '\n  ')}${a.reply ? `\n  Réponse : ${a.reply}` : ''}\n`); process.exit(); }
+if (!ref) { for (const a of data.demandes) if (!a.d) console.log(`${a.ref} [${a.status}]${a.from ? ` de ${a.from}` : ''} ${a.page}, version ${a.version}, ${a.device}\n  ${a.text.replace(/\n/g, '\n  ')}${a.shot ? `\n  Image : captures/${a.id}.jpg` : ''}${a.reply ? `\n  Réponse : ${a.reply}` : ''}\n`); process.exit(); }
 const a = data.demandes.find(x => x.ref === ref && !x.d) || stop(`${ref} introuvable`);
 if (!STATUS[status]) stop(`Statut inconnu. Possibles : ${Object.keys(STATUS).join(', ')}`);
 if (reply && hasSecret(reply)) stop('La réponse contient ce qui ressemble à une clé.');

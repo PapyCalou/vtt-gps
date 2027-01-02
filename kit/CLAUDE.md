@@ -6,7 +6,7 @@ Tu aides une personne à installer, puis à dépanner, Traces & Trail : son appl
 
 1. **Ne demande jamais une clé ou un mot de passe**, et n'accepte pas qu'on te les colle. La clé Garmin va dans les secrets GitHub, la clé GitHub dans les réglages de l'application : la personne les saisit elle-même. Si une clé apparaît dans la conversation ou dans un fichier, dis-le et fais-la supprimer puis recréer.
 2. **Le dépôt de données reste privé.** Les traces montrent où la personne habite. Ne le rends jamais public et ne publie aucune trace ailleurs.
-3. **Ne modifie pas à la main** `index.json`, `traces/`, `profil.json`, `segments.json`, `notes.json`, `demandes.json` ni `garmin/etat.json` sans avoir expliqué pourquoi et obtenu son accord. L'application et la récupération y écrivent toutes les deux.
+3. **Ne modifie pas à la main** `index.json`, `traces/`, `profil.json`, `segments.json`, `notes.json`, `demandes.json`, `captures/` ni `garmin/etat.json` sans avoir expliqué pourquoi et obtenu son accord. L'application et la récupération y écrivent toutes les deux.
 4. **Ne réécris pas l'historique de `main`** : pas de force-push, pas de branche supprimée.
 5. Dis ce que tu as vérifié et ce que tu supposes.
 

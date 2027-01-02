@@ -7,9 +7,13 @@
 // Simple correction : pas d'entrée, donc aucun écran. Puis lancer : node outils/verifier-nouveautes.mjs
 import { topicsFor } from './help.js';
 
-export const VERSION = '3.63';
+export const VERSION = '3.64';
 
 export const NEWS = [
+  { v: '3.64', date: '2027-01-02', items: [
+    { title: 'La carte garde votre zoom', text: 'Zoomez sur un endroit, puis touchez « Modifier le tracé », « Noter un passage » ou « Marquer un segment » : la carte ne bouge plus.', help: 'parcours' },
+    { title: 'Le segment choisi ressort', text: 'Touchez un segment dans la liste : il est entouré de noir sur la carte. Touchez la carte pour l\'effacer. La bande jaune DFCI est plus fine.', help: 'segments' },
+    { title: 'Une image avec vos demandes', text: 'Dans la fenêtre de l\'ampoule, touchez « Joindre une copie d\'écran » pour montrer ce que vous voyez.', help: 'demandes' }] },
   { v: '3.63', date: '2027-01-02', items: [
     { title: 'Mises à jour plus sûres', text: 'Quand une nouvelle version est prête, un bandeau le dit. Touchez « Mettre à jour » : la page et le tracé en cours sont gardés.', help: 'nouveau' }] },
   { v: '3.62', date: '2027-01-02', items: [
