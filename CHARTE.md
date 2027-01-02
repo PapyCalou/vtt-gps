@@ -1,4 +1,4 @@
-# Charte graphique de VTT-GPS
+# Charte graphique de Traces & Trail
 
 À suivre pour chaque nouvel écran. L'application se lit dehors, en plein soleil, et se touche avec des gants. Allure : carnet de terrain, fond clair un peu vert, vert sapin.
 

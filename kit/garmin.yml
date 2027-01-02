@@ -1,6 +1,6 @@
 name: Sorties Garmin
 
-# Récupère vos sorties Garmin Connect et les range dans ce dépôt privé, pour l'application VTT-GPS.
+# Récupère vos sorties Garmin Connect et les range dans ce dépôt privé, pour l'application Traces & Trail.
 # Guide : https://papycalou.github.io/vtt-gps/kit/
 on:
   schedule:

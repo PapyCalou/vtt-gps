@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Installer VTT-GPS chez soi</title>
+<title>Installer Traces &amp; Trail chez soi</title>
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0f4c41">
 <link rel="icon" href="../icons/icon-192.png">
@@ -38,7 +38,7 @@ details { background:var(--surface); border:1px solid var(--line); border-radius
 </style>
 </head>
 <body>
-<header><div><h1>Installer VTT-GPS chez soi</h1>
+<header><div><h1>Installer Traces &amp; Trail chez soi</h1>
 <p>Vos sorties arrivent de Garmin dans votre propre espace privé, puis sur votre iPhone. Comptez environ 30 minutes, avec un ordinateur pour les étapes 1 à 4, puis l'iPhone.</p></div></header>
 <main>
 
@@ -51,7 +51,7 @@ details { background:var(--surface); border:1px solid var(--line); border-radius
 
 <h2>Se faire aider par Claude</h2>
 <p>Collez ce message dans une nouvelle conversation. Claude connaîtra l'installation et saura la dépanner.</p>
-<pre id="prompt">Lis https://papycalou.github.io/vtt-gps/kit/CLAUDE.md puis https://papycalou.github.io/vtt-gps/kit/ et aide-moi à installer VTT-GPS, une étape à la fois. Ne me demande jamais mes clés ni mes mots de passe. Si tu ne peux pas ouvrir ces pages, dis-le-moi et je t'en collerai le contenu.</pre>
+<pre id="prompt">Lis https://papycalou.github.io/vtt-gps/kit/CLAUDE.md puis https://papycalou.github.io/vtt-gps/kit/ et aide-moi à installer Traces &amp; Trail, une étape à la fois. Ne me demande jamais mes clés ni mes mots de passe. Si tu ne peux pas ouvrir ces pages, dis-le-moi et je t'en collerai le contenu.</pre>
 <button class="alt" data-copy="prompt">Copier le message</button>
 
 <h2>Sur l'ordinateur</h2>
@@ -110,7 +110,7 @@ details { background:var(--surface); border:1px solid var(--line); border-radius
 <p class="where">À faire avant l'étape 6 : Safari et l'application installée ne partagent pas leurs réglages.</p>
 <ol>
   <li>Dans <b>Safari</b>, ouvrez <a href="https://papycalou.github.io/vtt-gps/" target="_blank" rel="noopener">papycalou.github.io/vtt-gps</a>.</li>
-  <li>Touchez <b>Partager</b>, puis <b>Sur l'écran d'accueil</b>, puis <b>Ajouter</b>. Selon la version d'iOS, Partager se trouve dans le menu « … ». Si « Ouvrir comme app web » est proposé, laissez-le activé.</li>
+  <li>Touchez <b>Partager</b>, puis <b>Sur l'écran d'accueil</b>, puis <b>Ajouter</b>. L'icône s'appelle <b>Traces</b>. Selon la version d'iOS, Partager se trouve dans le menu « … ». Si « Ouvrir comme app web » est proposé, laissez-le activé.</li>
   <li>Fermez Safari et ouvrez l'application <b>avec sa nouvelle icône</b>.</li>
   <li>Sous « Quels sports pratiquez-vous ? », touchez d'abord <b>Trail</b> et <b>Course à pied</b>, puis touchez tous les autres sports déjà choisis pour les retirer.</li>
   <li>Touchez <b>C'est bon</b>.</li>
@@ -185,11 +185,11 @@ function links() {
   const okOwner = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(owner), ok = okOwner && /^[A-Za-z0-9._-]+$/.test(repo);
   const base = `https://github.com/${owner}/${repo}`, file = `${base}/new/main?filename=.github/workflows/garmin.yml`;
   const to = {
-    new: `https://github.com/new?name=${e(repo || 'vtt-gps-donnees')}&visibility=private&description=${e('Mes sorties VTT-GPS')}`,
+    new: `https://github.com/new?name=${e(repo || 'vtt-gps-donnees')}&visibility=private&description=${e('Mes sorties Traces & Trail')}`,
     file: yml ? `${file}&value=${e(yml)}` : file, empty: file,
     secret: `${base}/settings/secrets/actions/new`, secrets: `${base}/settings/secrets/actions`,
     actions: `${base}/actions/workflows/garmin.yml`, journal: `${base}/blob/main/garmin/journal.md`,
-    token: `https://github.com/settings/personal-access-tokens/new?name=VTT-GPS&description=${e('Application VTT-GPS, un seul dépôt')}&expires_in=365&contents=write`,
+    token: `https://github.com/settings/personal-access-tokens/new?name=${e('Traces & Trail')}&description=${e('Application Traces & Trail, un seul dépôt')}&expires_in=365&contents=write`,
   };
   for (const a of document.querySelectorAll('[data-link]')) {
     const off = a.hasAttribute('data-named') && !ok;

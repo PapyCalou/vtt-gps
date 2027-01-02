@@ -1125,7 +1125,7 @@ async function restore(file) {
     if (Array.isArray(d.notes)) { S.notes = mergeSegments(S.notes, d.notes); await saveNotes(); }
     if (Array.isArray(d.asks)) { S.asks = mergeAsks(S.asks, d.asks); await saveAsks(); }
     toast(`${n} sortie${n > 1 ? 's' : ''} restaurée${n > 1 ? 's' : ''}.`); render(true);
-  } catch (e) { toast('Ce fichier n\'est pas une sauvegarde VTT-GPS.'); }
+  } catch (e) { toast('Ce fichier n\'est pas une sauvegarde de Traces & Trail.'); }
 }
 
 async function doSync(silent) {
@@ -2705,7 +2705,7 @@ function viewTrainer() {
 const sportsHtml = () => `<div class="sports" role="group" aria-label="Sports pratiqués">${Object.entries(TYPES).map(([k, T]) => `<button class="chip" data-act="sport" data-v="${k}" aria-pressed="${mySports().includes(k)}" style="--tc:${T.color}">${T.label}</button>`).join('')}</div>
   <p class="muted small">Touchez les sports que vous pratiquez : les autres n'apparaissent pas dans l'application. Un sport dont vous avez déjà des sorties reste visible. Les sorties sont reprises de Garmin quand le sport est choisi.</p>`;
 // Première ouverture, sur un appareil sans sortie ni synchronisation.
-const welcomeHtml = () => S.tracks.length || S.settings.gh.token || S.settings.profil?.seen ? '' : `<div class="box ask"><p><b>Bienvenue. Quels sports pratiquez-vous ?</b></p>${sportsHtml()}<button class="btn primary" data-act="sportsok">C'est bon</button></div>`;
+const welcomeHtml = () => S.tracks.length || S.settings.gh.token || S.settings.profil?.seen ? '' : `<div class="box ask"><p class="about"><b>Traces &amp; Trail</b>VTT, trail, course et randonnée</p><p><b>Bienvenue. Quels sports pratiquez-vous ?</b></p>${sportsHtml()}<button class="btn primary" data-act="sportsok">C'est bon</button></div>`;
 
 /** Mesures de course d'une sortie : allure, montée, cœur, type de séance. */
 function runHtml(t) {
@@ -2784,7 +2784,8 @@ function viewSettings() {
     <div class="row"><button class="btn" data-act="backup">Tout sauvegarder</button><button class="btn" data-act="restore">Restaurer une sauvegarde</button></div></div>
   <h2>Installer sur l'iPhone</h2>
   <div class="box"><p class="muted small">Dans Safari, touchez le bouton Partager puis « Sur l'écran d'accueil ». L'application s'ouvre ensuite comme une application classique.</p></div>
-  <p class="muted small">VTT-GPS version ${VERSION} · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
+  <p class="about"><b>Traces &amp; Trail</b>VTT, trail, course et randonnée</p>
+  <p class="muted small">Version ${VERSION} · ${plural(rides().length, 'sortie')} et ${fr(plans().length)} parcours sur cet appareil. Le point de départ de chaque tracé importé est envoyé au service de géocodage d'OpenStreetMap pour trouver sa commune. Les pistes DFCI viennent de la BD TOPO de l'IGN (Licence Ouverte) : la zone des tracés ouverts lui est demandée. Une zone dessinée ou des points de passage sont envoyés au service Overpass d'OpenStreetMap pour en lire les chemins.</p>`;
 }
 
 /* ---------- Demandes d'amélioration ---------- */

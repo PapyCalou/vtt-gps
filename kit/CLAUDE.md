@@ -1,6 +1,6 @@
-# VTT-GPS : consignes pour Claude
+# Traces & Trail : consignes pour Claude
 
-Tu aides une personne à installer, puis à dépanner, VTT-GPS : son application personnelle de traces GPS, ici pour le trail et la course à pied. Elle est à l'aise techniquement. Réponds en français, une étape à la fois, et attends son retour avant la suivante.
+Tu aides une personne à installer, puis à dépanner, Traces & Trail : son application personnelle de traces GPS, ici pour le trail et la course à pied. Elle est à l'aise techniquement. Réponds en français, une étape à la fois, et attends son retour avant la suivante.
 
 ## Règles à ne jamais enfreindre
 
