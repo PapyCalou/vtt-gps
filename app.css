@@ -277,3 +277,8 @@ body.live #panel { max-height: 62%; overflow-y: auto; }
 .live-opts button[aria-pressed="true"] { border-color: #7b2cbf; box-shadow: inset 5px 0 0 #7b2cbf; padding-left: 16px; }
 .live-opts span { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 body.live .row .link { padding: 8px 14px 0 0; min-height: 40px; }
+.seg3.live-goal { grid-template-columns: 1fr 1fr 1fr; margin: 8px 0; }
+.seg3.live-goal button { min-height: 48px; font-size: 15px; }
+.seg3.live-goal button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.seg3.live-goal button:disabled { opacity: .4; }
+body.live #panel .row.live-links { flex-wrap: wrap; gap: 0 12px; }
