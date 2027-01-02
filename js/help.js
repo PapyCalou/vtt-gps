@@ -224,7 +224,7 @@ export const TOPICS = [
       ['« OpenStreetMap »', 'Carte générale, pratique en ville.'],
       ['Étoile', 'Segment favori. Touchez-la pour lire le sens.'],
       ['Sens interdit', 'Segment interdit. Touchez-le pour lire le sens et la raison.'],
-      ['Flèches', 'Le sens du parcours.'],
+      ['Flèches', 'Le sens du parcours, aussi pendant la création et la modification d\'un tracé.'],
       ['Rouge, vert, bleu', 'Montée, plat et descente du tracé ouvert.']], go: ['Ouvrir la carte', 'carte'],
     steps: ['Touchez le bouton rond de localisation pour voir où vous êtes.', 'Touchez le bouton des fonds de carte, en haut à droite, pour choisir topographique, vélo, IGN ou satellite.', 'Au même endroit, cochez « Pistes DFCI » pour les afficher.', 'Touchez « Masquer les traces » si elles cachent la carte.', 'Touchez une trace pour ouvrir sa sortie.'],
     ex: [['Ce chemin existe-t-il vraiment ?', 'Passez sur « Satellite IGN » et zoomez.'], ['Une piste large pour monter ?', 'Cochez « Pistes DFCI ».']],

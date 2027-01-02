@@ -7,9 +7,11 @@
 // Simple correction : pas d'entrée, donc aucun écran. Puis lancer : node outils/verifier-nouveautes.mjs
 import { topicsFor } from './help.js';
 
-export const VERSION = '3.61';
+export const VERSION = '3.62';
 
 export const NEWS = [
+  { v: '3.62', date: '2027-01-02', items: [
+    { title: 'Le sens du tracé, même en le modifiant', text: 'Dans « Modifier le tracé » et « Noter un passage », des flèches montrent dans quel sens vous roulerez, y compris sur le nouveau chemin.', help: 'parcours' }] },
   { v: '3.61', date: '2027-01-02', items: [
     { title: 'Un nouveau nom : Traces & Trail', text: 'L\'application change de nom, rien d\'autre ne bouge : même adresse, mêmes sorties, mêmes réglages. L\'icône déjà installée continue de fonctionner.' }] },
   { v: '3.60', date: '2027-01-02', items: [
