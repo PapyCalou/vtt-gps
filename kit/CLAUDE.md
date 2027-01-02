@@ -35,7 +35,7 @@ L'installation est réussie quand :
 1. le dépôt est privé ;
 2. le dernier passage de « Sorties Garmin » est vert dans l'onglet Actions ;
 3. `garmin/journal.md` ne contient pas « Échec » ;
-4. `profil.json` contient les sports choisis dans `sports` (`"trail"`, et `"course"` si l'application propose la course à pied) ;
+4. `profil.json` contient les sports choisis dans `sports` (`"trail"` et `"course"`) ;
 5. les sorties sont visibles sur l'iPhone.
 
 ## Dépanner
@@ -55,6 +55,6 @@ Commence par lire `garmin/journal.md`, puis le dernier passage dans Actions.
 | Application : « Dépôt introuvable » ou « Accès refusé » | Nom du compte ou du dépôt, ou droits de la clé | Vérifier l'orthographe, le dépôt choisi et « Contents : Read and write » |
 | Application vide sur un appareil | Autre navigateur, ou réglages jamais saisis dessus | Saisir la synchronisation dans cet appareil : rien n'est perdu |
 
-La table `TYPES` en tête du script dit quel type d'activité Garmin va dans quel sport (`trail_running` pour le trail). Une sortie enregistrée avec un autre profil de la montre se corrige dans Garmin Connect ; elle a déjà été examinée, son identifiant est donc à retirer de `vus` dans `garmin/etat.json`, avec l'accord de la personne.
+La table `TYPES` en tête du script dit quel type d'activité Garmin va dans quel sport (`trail_running` pour le trail, `running` pour la course). Une sortie enregistrée avec un autre profil de la montre se corrige dans Garmin Connect ; elle a déjà été examinée, son identifiant est donc à retirer de `vus` dans `garmin/etat.json`, avec l'accord de la personne.
 
 Un défaut de l'application elle-même se corrige dans `PapyCalou/vtt-gps`, qui appartient au père de la personne : décris-le clairement pour qu'elle le lui transmette.
