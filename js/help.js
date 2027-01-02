@@ -1,7 +1,7 @@
 // Mode d'emploi : une fiche par fonctionnalité, avec sa mise en route, son usage et des exemples.
 // Les mots entre « » désignent un bouton ou un réglage tel qu'il est écrit dans l'application : les garder identiques (voir outils/verifier-aide.mjs).
 //   why : à quoi cela sert ; all : toutes les possibilités, [nom, effet] ; links : renvois [besoin, fiche] d'un mémo ; prep : à faire une seule fois ; steps : à chaque usage ; ex : [situation, ce qu'il faut faire] ; tips : bon à savoir ;
-//   go : [libellé, rubrique] ; only : 'run' (trail, course), 'bike' (vélo) ou 'vtt', pour ne montrer que ce qui concerne la personne.
+//   go : [libellé, rubrique] ; only : 'foot' (à pied), 'run' (trail, course), 'bike' (vélo) ou 'vtt', pour ne montrer que ce qui concerne la personne.
 
 export const GROUPS = [['start', 'Mise en route'], ['plan', 'Avant la sortie'], ['field', 'Pendant la sortie'], ['rides', 'Après la sortie'], ['more', 'Le reste']];
 
@@ -17,7 +17,8 @@ export const TOPICS = [
     all: [['« VTT », « Gravel », « Route »', 'Sorties à vélo, boucles adaptées à chaque terrain, fiches vélo et home trainer.'],
       ['« Trail »', 'Collines et sentiers, loin des villes et des routes. Allure, montée, cœur et type de séance.'],
       ['« Course à pied »', 'Ville, pistes cyclables et chemins acceptés. Mêmes mesures que le trail.'],
-      ['« Randonnée »', 'Sorties à pied importées en GPX. Elles ne viennent pas encore de Garmin.'],
+      ['« Randonnée »', 'Collines et sentiers, loin des villes et des routes.'],
+      ['« Marche »', 'Ville, pistes cyclables et chemins tranquilles acceptés.'],
       ['« Fréquence cardiaque maximale »', 'Trail et course : sert aux zones et au type de séance. Vide : la plus haute mesurée dans vos sorties.']], go: ['Ouvrir les réglages', 'reglages'],
     prep: ['Dans « Réglages », sous « Mes sports », touchez chaque sport pratiqué. Un sport choisi devient foncé.', 'En trail ou en course, indiquez votre « Fréquence cardiaque maximale » si vous la connaissez. Sinon, laissez vide.'],
     steps: ['Touchez de nouveau un sport pour l\'enlever. Vos anciennes sorties de ce sport restent visibles.'],
@@ -113,9 +114,9 @@ export const TOPICS = [
     steps: ['Dans « Idées », choisissez la « Pratique ».', 'Dans « Je raisonne en », choisissez « Temps disponible » ou « Distance et dénivelé », puis remplissez.', 'Cochez « Départ à moins de » pour rester près de vous.', 'Touchez « Chercher », puis ouvrez une proposition.'],
     ex: [['J\'ai 2 h 30 dimanche matin.', 'Choisissez « Temps disponible », écrivez 2,5, puis « Chercher ».'], ['Je veux 40 km et 800 m de montée.', 'Choisissez « Distance et dénivelé », écrivez 40 et 800, puis « Chercher ».']],
     tips: ['Une sortie qui passe par un segment interdit est laissée de côté.'] },
-  { id: 'mesure', g: 'plan', only: 'run', title: 'Une sortie à votre mesure', why: 'En trail et en course, l\'application règle la demande sur ce que vous avez fait ces trois derniers mois.', go: ['Ouvrir les idées', 'idees'],
-    steps: ['Dans « Idées », choisissez le trail ou la course.', 'Touchez « Tranquille », « Habituelle » ou « Longue » : durée et dénivelé se remplissent.', 'Ou écrivez vos propres valeurs. Un avertissement rouge s\'affiche si elles dépassent nettement vos habitudes.', 'Cherchez une sortie connue avec « Chercher », ou une nouvelle avec « Proposer des boucles ».'],
-    ex: [['Lendemain de grosse séance.', 'Touchez « Tranquille ».'], ['Je prépare un trail de 30 km.', 'Partez de « Longue », puis montez un peu toutes les deux ou trois semaines, sans sauter d\'étape.'], ['Je reprends après trois mois d\'arrêt.', 'Suivez les propositions : elles sont réduites automatiquement.'], ['Je débute, sans aucune sortie enregistrée.', 'Les propositions sont prudentes. Après trois sorties, elles s\'adaptent à vous.']],
+  { id: 'mesure', g: 'plan', only: 'foot', title: 'Une sortie à votre mesure', why: 'À pied, l\'application règle la demande sur ce que vous avez fait ces trois derniers mois.', go: ['Ouvrir les idées', 'idees'],
+    steps: ['Dans « Idées », choisissez la « Pratique » : trail, course à pied, randonnée ou marche.', 'Touchez « Tranquille », « Habituelle » ou « Longue » : durée et dénivelé se remplissent.', 'Ou écrivez vos propres valeurs. Un avertissement rouge s\'affiche si elles dépassent nettement vos habitudes.', 'Cherchez une sortie connue avec « Chercher », ou une nouvelle avec « Proposer des boucles ».'],
+    ex: [['Lendemain de grosse séance.', 'Touchez « Tranquille ».'], ['Je prépare un trail de 30 km.', 'Partez de « Longue », puis montez un peu toutes les deux ou trois semaines, sans sauter d\'étape.'], ['Une randonnée avec des amis moins entraînés.', 'Touchez « Tranquille », ou écrivez moins de dénivelé que d\'habitude.'], ['Je reprends après trois mois d\'arrêt.', 'Suivez les propositions : elles sont réduites automatiquement.'], ['Je débute, sans aucune sortie enregistrée.', 'Les propositions sont prudentes. Après trois sorties, elles s\'adaptent à vous.']],
     tips: ['L\'étiquette « au-dessus de vos sorties récentes » signale un parcours plus dur que vos habitudes.', 'Ce calcul ne connaît ni votre fatigue ni vos douleurs. En cas de doute, choisissez plus court.'] },
   { id: 'boucle', g: 'plan', title: 'Créer une nouvelle boucle', why: 'Obtenir jusqu\'à trois boucles inédites, selon votre temps ou votre distance.',
     all: [['« Temps disponible »', 'La durée tient compte du dénivelé et de votre rythme.'],
@@ -132,9 +133,9 @@ export const TOPICS = [
     prep: ['Sur la carte, touchez le bouton rond de localisation et acceptez, pour partir de votre position.'],
     steps: ['Dans « Idées », choisissez la « Pratique », puis le temps ou la distance.', 'Sous « Créer un nouveau tracé », gardez « Une boucle depuis un départ ».', 'Dans « Itinéraire », choisissez entre sentiers nouveaux et connus.', 'Choisissez le « Point de départ », et une « Direction » si vous y tenez.', 'Touchez « Proposer des boucles ». Comptez parfois une minute ou deux.', 'Comparez avec « Voir sur la carte », puis touchez « Enregistrer ».'],
     ex: [['1 h 30 depuis chez moi, vers les collines au nord.', 'Gardez « Ma position actuelle » et choisissez la direction « Nord ».'], ['Je suis en vacances et je ne connais rien.', 'Choisissez « Dans un rayon autour de moi » : l\'application cherche aussi les départs.'], ['Je veux rester sur des sentiers que je connais.', 'Choisissez « Mes sentiers connus uniquement ».'], ['Partir d\'un parking précis.', 'Choisissez « Un point à choisir sur la carte », puis touchez le parking.']],
-    tips: ['Vérifiez toujours la boucle sur la carte : un chemin peut être privé ou abîmé.', 'La course à pied accepte la ville et les pistes cyclables. Les autres pratiques évitent la pleine ville.', 'Près d\'un endroit plat, le dénivelé demandé peut être impossible : changez de départ.'] },
+    tips: ['Vérifiez toujours la boucle sur la carte : un chemin peut être privé ou abîmé.', 'La course à pied et la marche acceptent la ville et les pistes cyclables. Les autres pratiques évitent la pleine ville.', 'Près d\'un endroit plat, le dénivelé demandé peut être impossible : changez de départ.'] },
   { id: 'choisir', g: 'plan', title: 'Comparer et choisir une proposition', why: 'Comprendre ce que dit chaque boucle proposée, et quoi en faire.', go: ['Ouvrir les idées', 'idees'],
-    all: [['Distance, dénivelé et durée', 'La durée est sans les pauses, d\'après votre rythme.'], ['Difficulté', 'De « Très facile » à « Très difficile », par rapport à vos sorties habituelles.'], ['« pile dans le temps », ou + et −', 'L\'écart avec votre demande.'], ['Types de voie', 'La part de sentiers, pistes et routes, et le pourcentage de goudron. En course à pied : la part hors des rues.'], ['Repris en sens inverse', 'Part du chemin faite deux fois, à l\'aller et au retour.'], ['Favoris', 'Kilomètres sur vos segments préférés.'], ['« Voir sur la carte »', 'Met cette proposition en avant, avec ses pentes et son sens.'], ['« Modifier »', 'Change une partie avant de l\'enregistrer.'], ['« Enregistrer »', 'La range dans « Parcours ».']],
+    all: [['Distance, dénivelé et durée', 'La durée est sans les pauses, d\'après votre rythme.'], ['Difficulté', 'De « Très facile » à « Très difficile », par rapport à vos sorties habituelles.'], ['« pile dans le temps », ou + et −', 'L\'écart avec votre demande.'], ['Types de voie', 'La part de sentiers, pistes et routes, et le pourcentage de goudron. En course à pied et en marche : la part hors des rues.'], ['Repris en sens inverse', 'Part du chemin faite deux fois, à l\'aller et au retour.'], ['Favoris', 'Kilomètres sur vos segments préférés.'], ['« Voir sur la carte »', 'Met cette proposition en avant, avec ses pentes et son sens.'], ['« Modifier »', 'Change une partie avant de l\'enregistrer.'], ['« Enregistrer »', 'La range dans « Parcours ».']],
     steps: ['Lisez les trois propositions, puis touchez « Voir sur la carte » sur chacune.', 'Zoomez sur le départ, les routes et les passages raides.', 'Touchez « Modifier » si un endroit ne convient pas, sinon « Enregistrer ».', 'Ouvrez le parcours enregistré. Sous « Point de départ », touchez « Plans », « Google Maps » ou « Waze » pour y aller en voiture.'],
     ex: [['Aucune ne me plaît.', 'Touchez de nouveau « Proposer des boucles », ou changez la direction.'], ['Deux me plaisent.', 'Enregistrez les deux : elles restent dans « Parcours ».'], ['Trop de route.', 'Choisissez celle qui a le moins de goudron, ou modifiez le passage gênant.']],
     tips: ['Une proposition non enregistrée disparaît à la recherche suivante.', 'Un tracé calculé peut passer par un chemin privé ou fermé : regardez la carte avant de partir.'] },
@@ -294,9 +295,9 @@ const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const rich = s => esc(s).replace(/« ([^»]+) »/g, (_, x) => `<b>«\u00a0${x.replace(/ ([?!:;])/g, '\u00a0$1')}\u00a0»</b>`);
 const list = (title, a, tag) => a?.length ? `<h2>${title}</h2><div class="box"><${tag}>${a.map(x => `<li>${rich(x)}</li>`).join('')}</${tag}></div>` : '';
 
-const SPORT = { run: 'Trail et course à pied', bike: 'Vélo', vtt: 'VTT' };
+const SPORT = { foot: 'À pied', run: 'Trail et course à pied', bike: 'Vélo', vtt: 'VTT' };
 const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-/** who : { run, bike, vtt }, ce que la personne pratique. */
+/** who : { foot, run, bike, vtt }, ce que la personne pratique. */
 export const topicsFor = who => TOPICS.filter(t => !t.only || who[t.only]);
 
 export function helpHtml(id, who) {

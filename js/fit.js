@@ -1,13 +1,14 @@
-// Ce que la personne peut courir aujourd'hui, d'après ses sorties passées : sert à régler la demande, à prévenir si elle est trop forte et à classer les parcours.
-// La durée vient de toutes ses courses (trail et course à pied), le dénivelé de la pratique choisie dès qu'elle compte trois sorties.
+// Ce que la personne peut faire à pied aujourd'hui, d'après ses sorties passées : sert à régler la demande, à prévenir si elle est trop forte et à classer les parcours.
+// La durée vient de toutes ses courses (trail et course à pied) ou de toutes ses marches (randonnée et marche), le dénivelé de la pratique choisie dès qu'elle compte trois sorties.
 
 import { TYPES } from './geo.js';
 
 const ROOM = 1.15, ROOM_DP = 1.25;       // marge acceptée au-delà des plus grosses sorties récentes
-const START = { sec: 2700, max: 4500, dp: { trail: 200, course: 50 }, dpMax: { trail: 400, course: 150 } };      // prudent, tant que l'historique est vide
+const START = { trail: { sec: 2700, max: 4500, dp: 200, dpMax: 400 }, course: { sec: 2700, max: 4500, dp: 50, dpMax: 150 }, rando: { sec: 5400, max: 9000, dp: 250, dpMax: 450 }, marche: { sec: 2700, max: 4500, dp: 50, dpMax: 150 } };      // prudent, tant que l'historique est vide
 const mid = a => [...a].sort((x, y) => x - y)[a.length >> 1];
 // Plus grosse valeur, ou la deuxième dès huit sorties : une course exceptionnelle n'est pas une habitude.
 const top = a => [...a].sort((x, y) => y - x)[a.length >= 8 ? 1 : 0] ?? 0;
+const kin = (a, b) => !!TYPES[a] && !TYPES[a].bike && !TYPES[b].bike && !!TYPES[a].run === !!TYPES[b].run;      // courir et marcher ne se comparent pas
 const sec = t => t.stats.mov, dp = t => t.stats.dplus || 0;
 
 /**
@@ -16,10 +17,10 @@ const sec = t => t.stats.mov, dp = t => t.stats.dplus || 0;
  */
 export function capacity(tracks, type, now = Date.now()) {
   const since = new Date(now - 90 * 864e5).toISOString().slice(0, 10);
-  const all = tracks.filter(t => TYPES[t.type]?.run && t.stats.mov && t.date).sort((a, b) => b.date.localeCompare(a.date)), own = all.filter(t => t.type === type);
+  const all = tracks.filter(t => kin(t.type, type) && t.stats.mov && t.date).sort((a, b) => b.date.localeCompare(a.date)), own = all.filter(t => t.type === type);
   const last = all.filter(t => t.date >= since), climbs = own.length >= 3 ? own : all, lastUp = climbs.filter(t => t.date >= since);
   const long = top(last.map(sec)), high = top(lastUp.map(dp)), seen = { n: last.length, long, high };
-  if (all.length < 3) return { state: 'new', ...seen, sec: START.sec, dp: START.dp[type], max: Math.max(START.max, long * ROOM), dpMax: Math.max(START.dpMax[type], high * ROOM_DP) };
+  if (all.length < 3) return { state: 'new', ...seen, sec: START[type].sec, dp: START[type].dp, max: Math.max(START[type].max, long * ROOM), dpMax: Math.max(START[type].dpMax, high * ROOM_DP) };
   // Dénivelé habituel : celui des dernières sorties de la pratique, ramené à la durée.
   const ref = lastUp.length >= 8 ? lastUp : climbs.slice(0, 8), rate = mid(ref.map(t => dp(t) / sec(t)));
   if (last.length < 3) {

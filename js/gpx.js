@@ -7,7 +7,8 @@ function guessType(text) {
   if (/gravel/.test(s)) return 'gravel';
   if (/trail_?run|\btrail\b|tout terrain/.test(s)) return 'trail';
   if (/running|course à pied|footing|jogging/.test(s)) return 'course';
-  if (/hik|walk|rando|marche|trek/.test(s)) return 'rando';
+  if (/hik|rando|trek/.test(s)) return 'rando';
+  if (/walk|marche/.test(s)) return 'marche';
   if (/road|route|cycl|ride|biking|velo|vélo/.test(s)) return 'route';
   return null;
 }
