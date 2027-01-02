@@ -314,3 +314,10 @@ body.live #panel .row.live-links { flex-wrap: wrap; gap: 0 12px; }
 .help dt:first-child { margin-top: 0; }
 .help dd { margin: 0; color: var(--muted); }
 .helplist [hidden] { display: none; }
+
+/* Étapes de l'envoi vers Garmin */
+#garmin-send { margin: auto; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); overflow-y: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); padding: 20px; }
+#garmin-send::backdrop { background: #0008; }
+#garmin-send h2 { margin-top: 0; }
+#garmin-send ol { padding-left: 22px; margin: 12px 0 16px; }
+#garmin-send li { margin-bottom: 8px; }

@@ -1,5 +1,5 @@
 // Service worker : l'application s'ouvre même sans réseau (les fonds de carte, eux, demandent une connexion).
-const CACHE = 'vtt-gps-v53';
+const CACHE = 'vtt-gps-v55';
 const SHELL = ['./', 'index.html', 'app.css', 'manifest.webmanifest',
   'js/app.js', 'js/geo.js', 'js/gpx.js', 'js/db.js', 'js/sync.js', 'js/network.js', 'js/regions.js', 'js/segments.js', 'js/spurs.js', 'js/edit.js', 'js/zone.js', 'js/live.js', 'js/note.js', 'js/slope.js', 'js/arrows.js', 'js/prefs.js', 'js/dfci.js', 'js/trainer.js', 'js/run.js', 'js/fit.js', 'js/help.js', 'data/regions.json', 'profiles/mtb.brf', 'profiles/gravel.brf', 'profiles/hiking-mountain.brf',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css',
@@ -18,6 +18,7 @@ const cached = req => caches.match(req, { ignoreSearch: true }).then(r => r || c
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  if (url.pathname.includes('/kit/')) return;      // guide d'installation : page à part, jamais remplacée par l'application
   if (Date.now() < weakUntil) return e.respondWith(cached(e.request));
   const net =
     // « no-cache » : toujours revalider auprès du serveur, pour qu'une mise à jour apparaisse dès le premier rechargement.
