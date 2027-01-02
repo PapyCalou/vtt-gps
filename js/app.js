@@ -20,6 +20,9 @@ import { capacity, askFor, overFit, LEVELS_ASK } from './fit.js';
 import { helpHtml, helpFilter } from './help.js';
 import { askDialog, asksPage, askText, replyText, readShared, mergeAsks, nextRef, titleOf, hasSecret, isHome, live as liveAsks } from './asks.js';
 import { VERSION, unseen, newsDialog, newsPage } from './news.js';
+import { CHECK_MS, updateWaiting, prepareUpdate, snapshot, fresh } from './update.js';
+
+const BUILD = '3.63';      // même numéro que VERSION (js/news.js) : deux numéros différents trahissent une mise à jour arrivée en partie
 import { loadRegions, placeOf } from './regions.js';
 import { FRESH, DAYS, OFFICIAL, localIso, addDays, clock, placeKey, fetchWeather, defaultStart, during, headwind, inSeason, massifsOn, access, verdict } from './ready.js';
 
@@ -2850,6 +2853,7 @@ function render(fit) {
   document.body.dataset.tab = S.tab; document.body.classList.toggle('detail', !!t); document.body.classList.toggle('picking', !help && !!(S.live || S.picking || S.drawing)); document.body.classList.toggle('live', !help && !!S.live); document.body.classList.toggle('helping', help); document.body.classList.toggle('editing', !help && !!S.edit);
   for (const b of document.querySelectorAll('#tabs button')) b.setAttribute('aria-current', String(!t && b.dataset.tab === S.tab));
   $('#tabs [data-tab=velos]').hidden = !hasBikes();
+  showUpdate();
   const panel = $('#panel');
   panel.innerHTML = S.note ? viewNote() : S.help === 'news' && help ? newsPage(helpWho()) : S.help === 'asks' && help ? asksPage(S.asks, { home: !S.settings.gh.owner || isHome(S.settings.gh.owner), synced: !!S.settings.gh.token }) : help ? helpHtml(S.help, helpWho()) : S.live ? viewLive() : S.picking ? viewPick() : S.drawing ? viewDraw() : S.edit ? viewEdit() : t ? (S.segEdit ? viewSegEdit(t) : viewDetail(t)) : S.tab === 'idees' ? viewIdeas() : S.tab === 'parcours' ? viewPlans() : S.tab === 'velos' ? viewBikes() : S.tab === 'reglages' ? viewSettings() : S.htOpen ? viewTrainer() : S.runOpen ? viewRuns() : S.segList ? viewSegments() : viewList();
   const h1 = panel.querySelector('h1'), v = helpFor(t);
@@ -2872,6 +2876,30 @@ function showNews(first) {
   d.addEventListener('close', newsSeen, { once: true }); d.showModal(); d.scrollTop = 0;      // le bouton, en bas, prend le focus
 }
 
+// Nouvelle version : un bandeau la propose, sauf pendant un guidage, une saisie ou un calcul, qu'un rechargement interromprait.
+const update = { ready: false, at: 0, busy: false };
+function showUpdate() {
+  const busy = S.live || S.picking || S.drawing || S.note || S.segEdit || S.loopBusy || S.edit?.busy || S.edit?.rate || S.edit?.said, el = $('#update'), hide = !update.ready || !!busy;
+  if (el.hidden !== hide) { el.hidden = hide; setTimeout(() => map.invalidateSize(), 0); }
+}
+async function checkUpdate() {
+  if (document.hidden || update.ready || Date.now() - update.at < CHECK_MS) return;
+  update.at = Date.now(); update.ready = await updateWaiting(BUILD, VERSION); showUpdate();
+}
+async function applyUpdate() {
+  if (update.busy) return;
+  update.busy = true; $('#update button').disabled = true; $('#update span').textContent = 'Mise à jour en cours…';
+  await prepareUpdate().catch(() => {});
+  try { await db.setKV('resume', snapshot(S, map)); }
+  catch (e) { if (S.edit?.undo.length && !confirm('Votre tracé en cours ne peut pas être gardé. Mettre à jour quand même ?')) { update.busy = false; $('#update button').disabled = false; $('#update span').textContent = 'Nouvelle version disponible'; return; } }
+  location.reload();
+}
+// Après la mise à jour, la personne retrouve la page et le tracé qu'elle avait sous les yeux.
+function resume(r) {
+  Object.assign(S, r.S); if (r.edit) S.edit = { ...noPart(), run: 0, ...r.edit };
+  render(); setTimeout(() => map.setView(...r.view, { animate: false }), 50);
+}
+
 function openTrack(id) { S.queue = S.f.diff === 'none' ? visible().map(t => t.id) : []; S.sel = id; S.segEdit = null; render(true); }
 
 /* ---------- Événements ---------- */
@@ -2880,6 +2908,7 @@ document.addEventListener('input', ev => { if (ev.target.id === 'ask-text') S.as
 document.addEventListener('input', ev => { if (ev.target.id === 'help-q') helpFilter($('#panel'), ev.target.value); });
 
 const ACTIONS = {
+  update: () => applyUpdate(),
   import: () => $('#file').click(),
   open: el => openTrack(el.dataset.id),
   close: () => { const t = S.tracks.find(x => x.id === S.sel); S.sel = null; if (S.tab === 'carte') S.tab = isPlan(t) ? 'parcours' : 'sorties'; render(true); },
@@ -3264,9 +3293,11 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
   initMap(); render(true);
   loadRegions().then(() => { if (S.tab === 'sorties' && !S.sel) render(); }).catch(e => console.warn('Contours des régions indisponibles', e));
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  const back = await db.getKV('resume').catch(() => null); if (back) { db.setKV('resume', null).catch(() => {}); if (fresh(back)) resume(back); }
   const live = await db.getKV('live').catch(() => null);
   if (live?.pts?.length > 1 && TYPES[live.type] && Date.now() - live.at < KEEP_MS) { liveStart(live, live); toast('Guidage repris.'); }
   showNews(first);
   if (S.settings.gh.token && navigator.onLine) doSync(true);
+  setTimeout(checkUpdate, 3000); setInterval(checkUpdate, 60000); document.addEventListener('visibilitychange', checkUpdate); addEventListener('focus', checkUpdate);
   addEventListener('online', scheduleSync);                  // retour du réseau : les notes prises en forêt partent
 })();

@@ -55,6 +55,8 @@ button { cursor: pointer; }
 .about b { display: block; font: 700 19px/1.3 var(--num); }
 #tabs button { background: none; border: 0; color: var(--bar-ink); padding: 8px 12px; min-height: var(--tap); border-radius: 10px; font-weight: 600; }
 #tabs button[aria-current="true"] { background: var(--bar-on); color: var(--white); }
+#update { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 16px; background: var(--surface); border-block: 1px solid var(--line); font-weight: 600; }
+#update[hidden] { display: none; }
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: 430px 1fr; }
 #panel { overflow-y: auto; padding: 16px; border-right: 1px solid var(--line); -webkit-overflow-scrolling: touch; }
 #mapwrap { position: relative; min-height: 0; }
