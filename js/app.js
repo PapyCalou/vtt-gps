@@ -21,6 +21,7 @@ import { helpHtml, helpFilter } from './help.js';
 import { askDialog, asksPage, askText, replyText, readShared, mergeAsks, nextRef, titleOf, hasSecret, isHome, live as liveAsks } from './asks.js';
 import { VERSION, unseen, newsDialog, newsPage } from './news.js';
 import { loadRegions, placeOf } from './regions.js';
+import { FRESH, DAYS, OFFICIAL, localIso, addDays, clock, placeKey, fetchWeather, defaultStart, during, headwind, inSeason, massifsOn, access, verdict } from './ready.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1140,6 +1141,7 @@ async function doSync(silent) {
       setNotes: async remote => { S.notes = mergeSegments(S.notes, remote); await db.setKV('notes', S.notes); },
       setAsks: async list => { const news = list.filter(a => !a.d && a.status !== 'soumise' && !S.asks.some(b => b.id === a.id && b.status === a.status && b.reply === a.reply)); S.asks = mergeAsks(S.asks, list); await db.setKV('asks', S.asks); if (news.length && S.settings.lastSync) toast(`Réponse à ${news.length > 1 ? `${news.length} demandes` : `la demande ${news[0].ref}`} : voir « Mes demandes » dans Réglages.`); },
       setProfil: async p => { S.settings.profil = p; await saveSettings(); },
+      setMassifs: async days => { S.massifs = days; await db.setKV('massifs', days); fillReady(); },
       setHt: async (list, sha) => { S.ht = list; S.htSha = sha; await db.setKV('ht', { list, sha }); },
     });
     S.tracks = await db.allTracks();
@@ -1405,6 +1407,7 @@ function viewDetail(t) {
   ${profileSvg(t)}
   ${slopeLegend(t)}
   <p class="dfci" data-dfci="track"></p>
+  ${readyHtml(t, plan)}
   <h2>${plan ? 'Retravailler ce parcours' : 'Refaire cette sortie autrement'}</h2>
   <div class="box"><p class="muted small">${plan ? 'Changez une partie du tracé pour passer ailleurs. La distance, le dénivelé et la durée suivent.' : 'Changez une partie du tracé : le résultat devient un nouveau parcours, votre sortie reste intacte.'}</p>
     <button class="btn primary" data-act="edit">Modifier ${plan ? 'le tracé' : 'une copie du tracé'}</button></div>
@@ -1431,6 +1434,58 @@ function viewDetail(t) {
   <div class="field"><label for="d-notes">Notes (état du terrain, passages techniques…)</label><textarea id="d-notes" data-d="notes">${esc(t.notes)}</textarea></div>
   <button class="btn danger" data-act="del">Supprimer ${plan ? 'ce parcours' : 'cette sortie'}</button>`;
 }
+
+/* ---------- Feu vert avant de partir ---------- */
+
+const wx = new Map(), wxBusy = new Set(), wxFail = new Map(), onMassifs = new WeakMap();
+let massifs = null;                                       // contours, chargés seulement en saison
+// Un parcours montre son feu vert tout seul ; pour une sortie déjà faite, il faut le demander.
+function readyHtml(t, plan) {
+  if (!plan && S.ready?.id !== t.id) return `<p><button class="btn" data-act="ready">Feu vert pour la refaire</button></p>`;
+  return `<h2>Feu vert avant de partir</h2><div class="box ready" id="ready"></div>`;
+}
+async function askWeather(key) {
+  if (wxBusy.has(key) || Date.now() - (wxFail.get(key) || 0) < 60000) return;
+  wxBusy.add(key);
+  try {
+    if (!wx.size) for (const [k, w] of (await db.getKV('meteo')) || []) wx.set(k, w);      // dernière météo lue, encore utile sans réseau
+    if (Date.now() - (wx.get(key)?.at || 0) > FRESH) {
+      const w = await fetchWeather(key); wx.delete(key); wx.set(key, w);
+      await db.setKV('meteo', [...wx].slice(-10)).catch(() => {});
+    }
+  } catch (_) { wxFail.set(key, Date.now()); } finally { wxBusy.delete(key); }
+  fillReady();
+}
+async function askMassifs() {
+  if (massifs) return; massifs = [];
+  try { const r = await fetch('data/massifs-13.json'); if (!r.ok) throw 0; massifs = (await r.json()).massifs; } catch (_) { massifs = null; return; }
+  fillReady();
+}
+function fillReady() {
+  const box = $('#ready'), t = S.tracks.find(x => x.id === S.sel); if (!box || !t) return;
+  const key = placeKey(t.pts[0]), w = wx.get(key), sec = durOf(t), now = localIso(new Date()), today = now.slice(0, 10), old = !w || Date.now() - w.at > FRESH;
+  if (old) askWeather(key);
+  if (S.ready?.id !== t.id) S.ready = { id: t.id };
+  const q = S.ready;
+  if (!q.day || q.day < today) { if (!w && wxBusy.has(key)) { box.innerHTML = '<p class="muted">Lecture de la météo…</p>'; return; } Object.assign(q, defaultStart(now, sec, w)); }
+  const start = `${q.day}T${String(q.hour).padStart(2, '0')}:00`, k = w && during(w, start, sec), season = inSeason(q.day);
+  let acc = null, wait = !w && wxBusy.has(key);
+  if (season) {
+    if (!massifs?.length) { askMassifs(); acc = { closed: [], unknown: [{ nom: 'massifs en cours de lecture' }], open: [], away: false }; }
+    else { if (!onMassifs.has(t.pts)) onMassifs.set(t.pts, massifsOn(t.pts, massifs)); acc = access(onMassifs.get(t.pts), S.massifs, q.day); }
+  }
+  const v = verdict(k, acc, start, now), face = k && k.wind >= 15 && headwind(t.pts, w, k), side = face && Math.abs(face[1] - face[0]) > 0.25 ? (face[1] > face[0] ? 'surtout de face au retour' : 'surtout de face à l\'aller') : '';
+  const dayName = ['Aujourd\'hui', 'Demain', 'Après-demain'];
+  box.innerHTML = `<div class="grid2"><div class="field"><label for="rd-day">Jour</label>${sel('data-rd="day"', q.day, dayName.slice(0, DAYS).map((l, n) => [addDays(today, n), l]), 'rd-day')}</div>
+    <div class="field"><label for="rd-hour">Départ</label>${sel('data-rd="hour"', q.hour, Array.from({ length: 17 }, (_, n) => [n + 5, `${n + 5} h`]), 'rd-hour')}</div></div>
+    ${wait ? '<p class="muted">Lecture de la météo…</p>' : `<p class="light l${v.level}" role="status"><i></i><b>${['Feu vert', 'Prudence', 'Mieux vaut éviter'][v.level]}</b></p>
+    ${v.why.length ? `<ul class="why">${v.why.map(x => `<li>${esc(x[1])}</li>`).join('')}</ul>` : ''}
+    ${k ? `<dl><dt>Température</dt><dd>${fr(Math.round(k.tmin))} à ${fr(Math.round(k.tmax))} °C</dd><dt>Pluie</dt><dd>${k.rain < 0.1 ? 'aucune' : fr(k.rain, 1) + ' mm'}</dd><dt>Vent</dt><dd>${fr(Math.round(k.wind))} km/h, rafales ${fr(Math.round(k.gust))} km/h${side ? `, ${side}` : ''}</dd><dt>Arrivée</dt><dd>vers ${clock(k.end)}, sans les pauses</dd>${k.sunset ? `<dt>Coucher du soleil</dt><dd>${clock(k.sunset)}</dd>` : ''}</dl>` : ''}
+    ${acc?.open.length ? `<p class="small">Accès autorisé : ${esc(acc.open.map(m => m.nom).join(', '))}.</p>` : ''}`}
+    ${season ? `<p class="small"><a href="${OFFICIAL}" target="_blank" rel="noopener">Carte officielle d'accès aux massifs ↗</a></p>` : ''}
+    <p class="muted small">${w ? `Météo lue ${Date.now() - w.at < 20 * H1 ? 'à' : 'le ' + new Date(w.at).toLocaleDateString('fr-FR') + ' à'} ${clock(localIso(new Date(w.at)))}, au départ du parcours. ` : wait ? '' : 'Météo indisponible : vérifiez votre connexion. '}Une aide, pas une garantie. Source : Open-Meteo, qui reçoit le lieu de départ arrondi à 1 km.</p>`;
+}
+const H1 = 3600e3;
 
 function viewIdeas() {
   fillAsk();
@@ -2798,7 +2853,7 @@ function render(fit) {
   else if (links) links.insertAdjacentHTML('beforeend', `<button class="link" data-act="help" data-v="${v}">Aide</button><button class="link" data-act="ask">Proposer une amélioration</button>`);
   else top?.insertAdjacentHTML('afterend', `<span class="helps">${BULB_BTN}${v == null ? '' : `<button class="helpbtn" data-act="help" data-v="${v}">Aide</button>`}</span>`);
   if (fit) panel.scrollTop = 0;
-  setTimeout(() => { map.invalidateSize(); drawTracks(fit); fillDfci(); if (help) return; if (t && !S.edit && !S.live) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
+  setTimeout(() => { map.invalidateSize(); drawTracks(fit); fillDfci(); fillReady(); if (help) return; if (t && !S.edit && !S.live) bindProfile(t); if (S.segEdit) segBand(t); }, 0);
 }
 
 // Nouveautés : une fois par appareil, à l'ouverture. Jamais pendant un guidage (elles attendront) ni à une toute première installation.
@@ -2822,6 +2877,7 @@ const ACTIONS = {
   import: () => $('#file').click(),
   open: el => openTrack(el.dataset.id),
   close: () => { const t = S.tracks.find(x => x.id === S.sel); S.sel = null; if (S.tab === 'carte') S.tab = isPlan(t) ? 'parcours' : 'sorties'; render(true); },
+  ready: () => { S.ready = { id: S.sel }; render(); },
   ptype: el => { S.pType = el.dataset.v; render(true); },
   toideas: () => { S.tab = 'idees'; render(true); $('#loops').scrollIntoView(); },
   edit: () => { const t = S.tracks.find(x => x.id === S.sel); openEdit({ id: t.id }, t, t.name); },
@@ -3149,6 +3205,7 @@ document.addEventListener('change', async e => {
   // Valeur écrite par la personne : le dénivelé rempli d'avance ne s'impose plus.
   if (/^(dur|km|dp)$/.test(d.i) && onFoot(ideaType())) { if (S.idea.fit && d.i !== 'dp') S.idea.dp = ''; S.idea.fit = ''; }
   if (d.i) { S.idea[d.i] = el.type === 'checkbox' ? el.checked : el.value; if (d.i === 'mode' || d.i === 'type' || d.i === 'start' || d.i === 'net' || d.i === 'around' || d.i === 'dir' || d.i === 'up' || d.i === 'extend' || (onFoot(ideaType()) && /^(dur|km|dp)$/.test(d.i))) render(); return; }
+  if (d.rd) { S.ready[d.rd] = d.rd === 'hour' ? +el.value : el.value; return fillReady(); }
   if (d.flat != null) { S.settings.flat = +el.value; await saveSettings(); return render(); }
   if (d.s) { S.settings[d.s] = el.value.trim(); return saveSettings(); }
   if (d.g) { S.settings.gh[d.g] = el.value.trim(); return saveSettings(); }
@@ -3192,6 +3249,7 @@ addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; document.body
     S.bikes = (await db.getKV('bikes')) || [];
     S.segs = (await db.getKV('segs')) || [];
     S.notes = (await db.getKV('notes')) || [];
+    S.massifs = (await db.getKV('massifs')) || null;
     S.asks = (await db.getKV('asks')) || [];
     const ht = await db.getKV('ht'); if (ht) { S.ht = ht.list; S.htSha = ht.sha; }
     const s = await db.getKV('settings'); if (s) S.settings = { ...S.settings, ...s, gh: { ...S.settings.gh, ...(s.gh || {}) } };

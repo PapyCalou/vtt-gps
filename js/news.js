@@ -7,9 +7,11 @@
 // Simple correction : pas d'entrée, donc aucun écran. Puis lancer : node outils/verifier-nouveautes.mjs
 import { topicsFor } from './help.js';
 
-export const VERSION = '3.59';
+export const VERSION = '3.60';
 
 export const NEWS = [
+  { v: '3.60', date: '2027-01-02', items: [
+    { title: 'Feu vert avant de partir', text: 'Ouvrez un parcours et choisissez le jour et l\'heure : météo, vent, coucher du soleil et, en été, accès aux massifs des Bouches-du-Rhône.', help: 'feuvert' }] },
   { v: '3.59', date: '2027-01-02', items: [
     { title: 'Proposer une amélioration', text: 'Une idée, un défaut ? Touchez l\'ampoule en haut de la page et dites-le. Vos demandes et leurs réponses sont dans « Réglages ».', help: 'demandes' },
     { title: 'Plus lisible dehors', text: 'Textes plus foncés et boutons plus grands, pour le plein soleil et les gants.' }] },
